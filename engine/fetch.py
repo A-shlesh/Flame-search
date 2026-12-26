@@ -359,8 +359,6 @@ class Fetcher:
         page = self._cache.get(key)
         if page is None:
             page = await self._fetch_http(url, account)
-            if self._renderer and self._renderer.wants(page):
-                page = await self._renderer.render(url, account)
             if page.status == 200 and not page.truncated:
                 self._cache.put(key, page)
         return page
@@ -380,6 +378,17 @@ class Fetcher:
                     else:
                         cookie = await auth.cookie_for(account)
                 page = await self._pages(url, account, cookie, jar, deadline)
+                renderer = self._renderer
+                if renderer and renderer.wants(page):
+                    if hasattr(renderer, "render_page"):
+                        same = _origin(url) == _origin(page.url)
+                        page = await renderer.render_page(
+                            page, self._client, cookie if same else "", jar if same else None,
+                            self._max_bytes,
+                        )
+                    else:
+                        page = await renderer.render(url, account)
+                    page, _ = _inspect(page)
                 if jar is not None and page.status == 401:
                     auth.forget(account, self._test_allow, jar)
                 return page

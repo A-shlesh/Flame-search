@@ -4,3 +4,4 @@ httpx
 selectolax
 python-dotenv
 pytest
+playwright>=1.48

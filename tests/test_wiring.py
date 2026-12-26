@@ -305,6 +305,7 @@ def test_browser_and_login_hooks_are_used_when_present(add_module, monkeypatch):
     add_module("browser", make_renderer=lambda: "renderer")
     add_module("login", make_authenticator=fail)
     server.create_app(Settings(), provider=FakeProvider())
-    assert before[0] is None
+    assert callable(before[0].wants)
+    assert callable(before[0].render)
     assert callable(before[1].cookie_for)
     assert (made["renderer"], made["authenticator"]) == ("renderer", None)

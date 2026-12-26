@@ -1,0 +1,219 @@
+"""Recover embedded articles or render JavaScript through the guarded HTTP transport."""
+
+import asyncio
+import json
+import re
+from collections import deque
+from dataclasses import replace
+from html import escape
+from urllib.parse import urljoin
+
+import httpx
+from selectolax.lexbor import LexborHTMLParser
+
+from .fetch import MAX_REDIRECTS, BlockedAddress, Fetcher, Renderer, _origin, check_url
+from .login import make_authenticator
+from .models import EngineError
+
+
+# --- shell detection and embedded content ---
+
+LOADING = re.compile(r"^(?:please wait|loading(?: content)?|initializing)[.…\s]*$", re.I)
+JS_REQUIRED = re.compile(r"(?:enable|requires?|needs?) javascript|javascript is required", re.I)
+
+
+def visible(html):
+    tree = LexborHTMLParser(html)
+    tree.strip_tags(["script", "style", "template", "noscript", "nav", "footer", "header"])
+    return " ".join(tree.body.text(separator=" ").split()) if tree.body else ""
+
+
+def articles(data):
+    if isinstance(data, list):
+        for item in data:
+            yield from articles(item)
+    elif isinstance(data, dict):
+        for key, value in data.items():
+            if key in ("articleBody", "body", "content", "text") and isinstance(value, str):
+                if value.strip() and not re.search(r"<[a-zA-Z!/]", value):
+                    yield value
+            elif key in ("@graph", "article", "post", "page", "mainEntity", "data", "items"):
+                yield from articles(value)
+
+
+def embedded(html):
+    tree = LexborHTMLParser(html)
+    for node in tree.css('script#__NEXT_DATA__, script[type="application/ld+json"]'):
+        try:
+            data = json.loads(node.text())
+            if node.attributes.get("id") == "__NEXT_DATA__":
+                data = data["props"]["pageProps"]
+            body = "".join(f"<p>{escape(text)}</p>" for text in articles(data))
+            if body:
+                return f"<main>{body}</main>"
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue
+    return ""
+
+
+# --- guarded subrequests ---
+
+async def resource(client, url, cookie, jar, limit):
+    origin = _origin(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        headers = {"Cookie": cookie} if cookie else {}
+        async with client.stream("GET", url, headers=headers, cookies=jar) as response:
+            if response.has_redirect_location:
+                url = check_url(urljoin(url, response.headers["location"]))
+                if _origin(url) != origin:
+                    return None
+                continue
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > limit:
+                    return None
+            return response.status_code, response.headers.get("content-type", "text/plain"), bytes(body)
+    return None
+
+
+def routing(source, client, cookie, jar, limit):
+    remaining = limit
+    initial = True
+
+    async def handle(route):
+        nonlocal remaining, initial
+        request = route.request
+        try:
+            url = check_url(request.url)
+            same = _origin(url) == _origin(source.url)
+            if initial and request.is_navigation_request() and same:
+                initial = False
+                return await route.fulfill(content_type="text/html; charset=utf-8", body=source.text)
+            allowed = {"script", "stylesheet", "xhr", "fetch"}
+            if request.method != "GET" or request.resource_type not in allowed or remaining <= 0:
+                return await route.abort()
+            if not same and (cookie or jar is not None or request.resource_type != "script"):
+                return await route.abort()
+            result = await resource(client, url, cookie, jar, remaining)
+            if result:
+                status, mime, body = result
+                remaining -= len(body)
+                if remaining >= 0:
+                    return await route.fulfill(status=status, content_type=mime, body=body)
+        except (EngineError, BlockedAddress, httpx.HTTPError, ValueError, TimeoutError):
+            pass
+        await route.abort()
+
+    return handle
+
+
+# --- browser lifecycle ---
+
+class Browser:
+    def __init__(self):
+        self.driver = self.browser = None
+        self.lock = asyncio.Lock()
+        self.sites = deque(maxlen=128)
+
+    def wants(self, page):
+        if page.status != 200 or page.content_type not in ("text/html", "application/xhtml+xml"):
+            return False
+        if "<script" not in page.text.lower():
+            return False
+        text = visible(page.text)
+        if not text or LOADING.fullmatch(text) or (len(text) < 250 and JS_REQUIRED.search(text)):
+            return True
+        if len(text) >= 80:
+            return False
+        root = LexborHTMLParser(page.text).css_first("#root, #app, #__next")
+        if not root:
+            return False
+        label = root.text().strip()
+        return not label or bool(LOADING.fullmatch(label)) or (
+            _origin(page.url) in self.sites and root.attributes.get("aria-busy") == "true"
+        )
+
+    async def start(self):
+        from playwright.async_api import async_playwright
+
+        async with self.lock:
+            if not self.driver:
+                self.driver = await async_playwright().start()
+            if not self.browser or not self.browser.is_connected():
+                # Unhandled traffic fails closed. Only route.fulfill supplies network responses.
+                self.browser = await self.driver.chromium.launch(
+                    proxy={"server": "http://127.0.0.1:1", "bypass": "<-loopback>"},
+                    args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+                )
+            return self.browser
+
+    async def render(self, url, account):
+        fetcher = Fetcher(renderer=self, authenticator=make_authenticator())
+        try:
+            return await fetcher.fetch(url, account)
+        finally:
+            await fetcher.aclose()
+
+    async def render_page(self, source, client, cookie, jar, limit):
+        html = embedded(source.text)
+        if not html:
+            try:
+                from playwright.async_api import Error
+
+                async with asyncio.timeout(4):
+                    html = await self.run(source, client, cookie, jar, limit)
+            except ImportError:
+                return replace(source, truncated=True)
+            except (Error, TimeoutError, OSError):
+                return replace(source, truncated=True)
+            if html and _origin(source.url) not in self.sites:
+                self.sites.append(_origin(source.url))
+        if not html or len(html.encode()) > limit:
+            return replace(source, truncated=True)
+        return replace(source, text=html, truncated=False)
+
+    async def run(self, source, client, cookie, jar, limit):
+        browser = await self.start()
+        context = await browser.new_context(service_workers="block", accept_downloads=False)
+        try:
+            await context.route("**/*", routing(source, client, cookie, jar, limit))
+
+            async def close_socket(ws):
+                await ws.close()
+
+            await context.route_web_socket("**/*", close_socket)
+            page = await context.new_page()
+            await page.goto(source.url, wait_until="domcontentloaded", timeout=2500)
+            if not self.wants(source):
+                return await page.content()
+            await page.wait_for_function(
+                r"""() => {
+                    const body = document.body?.cloneNode(true);
+                    if (!body) return false;
+                    body.querySelectorAll('script,style,template,noscript,nav,footer,header')
+                        .forEach(node => node.remove());
+                    const root = body.querySelector('#root, #app, #__next') || body;
+                    const text = root.textContent.trim().replace(/\s+/g, ' ');
+                    return text && root.getAttribute('aria-busy') !== 'true'
+                        && !/^(loading( content)?|please wait|initializing)[.… ]*$/i.test(text)
+                        && !/enable javascript|javascript is required/i.test(text);
+                }""",
+                polling=75, timeout=1800,
+            )
+            html = await page.content()
+            if not self.wants(replace(source, text=html)):
+                return html
+        finally:
+            await context.close()
+
+    async def aclose(self):
+        if self.browser:
+            await self.browser.close()
+        if self.driver:
+            await self.driver.stop()
+        self.browser = self.driver = None
+
+
+def make_renderer() -> Renderer:
+    return Browser()
