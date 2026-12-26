@@ -1,5 +1,6 @@
 """Warnings about a page. Page text is data: it is checked here and never obeyed.
 
+    doc, warnings = clean(doc)      # what the server calls
     warnings = check(doc)
 
 Hook: detect_injection. It gets the visible slices and doc.hidden_text.
@@ -30,6 +31,14 @@ SHORT_PAGE_CHARS = 1500
 def detect_injection(doc: Document) -> list[Warning]:
     """Hook: return `injection` warnings for text that tries to instruct the agent."""
     return []
+
+
+def clean(doc: Document) -> tuple[Document, list[Warning]]:
+    """Stand-in (Owner 4): the page with live attacks removed, plus all its warnings.
+
+    Keep every slice_id, so /open still finds the slices that /inspect listed.
+    """
+    return doc, check(doc)
 
 
 def check(doc: Document) -> list[Warning]:

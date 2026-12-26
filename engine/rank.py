@@ -1,7 +1,8 @@
 """Order search hits and slices by relevance (BM25).
 
-    results = rank_hits(hits, context)          # /find
-    slices = rank_slices(doc.slices, query)     # /inspect
+    results = rank_hits(hits, context)               # /find, before opening the pages
+    results = await rank_candidates(found, context)  # /find, after opening them
+    slices = rank_slices(doc.slices, query)          # /inspect
 
 Hooks: trust_score, freshness_score and role_score are neutral until a teammate fills them in.
 """
@@ -14,7 +15,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .models import Hit, QueryContext, Slice
+from .models import Candidate, Hit, QueryContext, Slice
 
 K1, B = 1.2, 0.75
 STOPWORDS = frozenset(
@@ -97,6 +98,14 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
         ranked.append((total, RankedHit(hit, trust, _why(hit, context.query))))
     ranked.sort(key=lambda pair: -pair[0])
     return [item for _, item in ranked]
+
+
+async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
+    """Stand-in (Owner 3): ranks on title and snippet only, and ignores the opened pages.
+
+    The server cancels this when time runs short and falls back to rank_hits.
+    """
+    return rank_hits([candidate.hit for candidate in found], context)
 
 
 def _why(hit: Hit, query: str) -> str:

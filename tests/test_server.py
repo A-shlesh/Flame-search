@@ -63,7 +63,7 @@ def test_site_search_uses_the_given_url_and_not_the_web(make_client, site):
     assert results[0]["url"] == site.url + "/ferry.html"
     assert results[0]["date"] == "2026-03-04"
     assert [r["url"] for r in results] == [site.url + "/ferry.html", site.url + "/gardening"]
-    assert site.requests == [("/results.html", "q=harbour+ferry", None)]
+    assert site.requests[0] == ("/results.html", "q=harbour+ferry", None)
     assert provider.calls == []
     source = {"search_url": site.url + "/results.json"}
     assert call("/find", **FIND, source=source).json()["results"][0]["date"] == "2026-01-05"
@@ -76,7 +76,7 @@ def test_account_never_reaches_the_web_provider(make_client, site):
     call("/find", query="q", role="r", freshness={"max_age_days": 7}, account=account)
     assert provider.calls == [("q", 20, 7)]
     call("/find", **FIND, account=account, source={"search_url": site.url + "/results.html"})
-    assert site.requests[-1][2] == "c=1"
+    assert {cookie for _, _, cookie in site.requests} == {"c=1"}
 
 
 @pytest.mark.parametrize(

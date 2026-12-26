@@ -49,6 +49,7 @@ class FetchedPage:
     content_type: str  # lower case, without parameters
     text: str
     truncated: bool = False  # the size or time limit cut the body short
+    raw: bytes = field(default=b"", repr=False)  # original bytes, needed for PDFs
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,17 @@ class Hit:
     title: str
     snippet: str = ""
     date: str | None = None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One search result after we opened it."""
+
+    hit: Hit
+    doc: Document | None  # None if it could not be opened
+    warnings: tuple[Warning, ...] = ()
+    problem: str = ""  # "blocked", "not_found", "timeout" or ""
+    private: bool = False  # opened with account details: never send to AI, search or a log
 
 
 @dataclass(frozen=True)
