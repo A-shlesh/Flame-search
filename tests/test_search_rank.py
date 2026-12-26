@@ -287,3 +287,228 @@ def test_page_without_readable_text_comes_after_readable_ones():
     full = Candidate(Hit("https://b.test/", "Rivers"), Document("https://b.test/", 200, "", None, (slice_,)))
     ranked = asyncio.run(rank_candidates([empty, full], QueryContext("longest river")))
     assert ranked[0].hit == full.hit
+
+
+# --- dates and editions ---
+
+
+def opened(query, hits, days=None):
+    from engine.extract import extract
+    from engine.models import Candidate, FetchedPage
+    from engine.rank import rank_candidates
+
+    found = []
+    for hit, html in hits:
+        page = FetchedPage(hit.url, 200, "text/html", html)
+        found.append(Candidate(hit, extract(page)))
+    return asyncio.run(rank_candidates(found, QueryContext(query, max_age_days=days)))
+
+
+def ordered_urls(query, hits):
+    pages = [(hit, "<p>Readable reference material.</p>") for hit in hits]
+    before = [item.hit.url for item in rank_hits(hits, QueryContext(query))]
+    after = [item.hit.url for item in opened(query, pages)]
+    assert before[0] == after[0]
+    return after
+
+
+def test_numeric_versions_current_alias_and_explicit_archive():
+    old = Hit("https://lark.test/docs/2.9/start", "Lark start (archived)")
+    new = Hit("https://lark.test/docs/2.10/start", "Lark start")
+    current = Hit("https://lark.test/docs/current/start", "Lark start")
+    query = "Lark start documentation"
+    assert ordered_urls(query, [old, new, current]) == [current.url, new.url, old.url]
+    assert ordered_urls(query + " version 2.9", [new, current, old])[0] == old.url
+    older = Hit("https://lark.test/docs/2.8/start", "Lark start")
+    assert ordered_urls(query, [older, new])[0] == new.url
+
+
+@pytest.mark.parametrize("word", ["latest", "newest", "most recent"])
+def test_previous_is_a_distinct_edition_even_with_duplicate_results(word):
+    hits = [Hit(f"https://atlas.test/{i}", f"Atlas rainfall survey {year}", date=f"{year}-01-0{i+1}")
+            for i, year in enumerate([2021, 2024, 2024, 2023])]
+    hits.insert(0, Hit("https://atlas.test/news", "Atlas sports news 2025"))
+    urls = ordered_urls(f"{word} Atlas rainfall survey and the one before it", hits)
+    assert urls[:2] == ["https://atlas.test/1", "https://atlas.test/3"]
+    assert ordered_urls("Atlas rainfall survey 2021", hits)[0] == "https://atlas.test/0"
+
+
+def test_dates_from_metadata_text_and_paths_only():
+    pages = [
+        (Hit("https://x.test/info", "Info"),
+         '<meta property="article:modified_time" content="2024-04-22"><p>Info here.</p>'),
+        (Hit("https://x.test/news", "News"), "<p>Updated March 2, 2024.</p>"),
+        (Hit("https://x.test/2024/02/29/post", "Post"), "<p>News here.</p>"),
+        (Hit("https://x.test/2023-02-29/page", "Page"), "<p>Founded on 1999-01-01.</p>"),
+    ]
+    results = opened("latest news", pages)
+    dates = {r.hit.title: r.hit.date for r in results}
+    assert dates == {"Info": "2024-04-22", "News": "2024-03-02", "Post": "2024-02-29", "Page": None}
+    assert "No date" in next(r.why for r in results if r.hit.title == "Page")
+
+
+def test_age_limit_keeps_undated_fallback_and_marks_expired():
+    from datetime import date, timedelta
+
+    today = date.today()
+    pages = [(Hit(f"https://river.test/{i}", "River levels", date=stamp), "<p>Water levels.</p>")
+             for i, stamp in enumerate([(today - timedelta(days=8)).isoformat(), None,
+                                        (today - timedelta(days=7)).isoformat()])]
+    recent, unknown, expired = opened("River levels", pages, days=7)
+    assert recent.hit == pages[2][0]
+    assert "unverified" in unknown.why and "Older" in expired.why
+
+
+def test_original_beats_new_copy_and_readable_history_beats_social_post():
+    original = Hit("https://lark.test/history", "Lark history", date="2020-01-01")
+    copy = Hit("https://other.test/story", "Lark history", date="2025-01-01")
+    assert ordered_urls("latest Lark history", [copy, original])[0] == original.url
+    social = Hit("https://social.test/posts/99", "When was Lark founded?")
+    assert ordered_urls("When was Lark founded?", [social, original])[0] == original.url
+
+
+def test_search_dates_skip_events_and_use_machine_readable_times():
+    from engine.models import FetchedPage
+    from engine.search import _hits_from_html, _hits_from_json
+
+    url = "https://x.test/search"
+    html = """<ul><li><a href="/a">Meeting on 2023-10-01</a></li>
+              <li><a href="/b">Report</a><time datetime="2024-01-01">January</time></li></ul>"""
+    hits = _hits_from_html(FetchedPage(url, 200, "text/html", html))
+    assert [h.date for h in hits] == [None, "2024-01-01"]
+    data = [{"url": "/a", "datePublished": "2023-05-01", "dateModified": "2024-05-01"}]
+    assert _hits_from_json(data, url)[0].date == "2024-05-01"
+
+
+def test_archived_host_and_social_post_lose_to_readable_history():
+    archive = Hit("https://www-archive.lark.test/about", "Lark founded")
+    post = Hit("https://lark.test/status/42", "When was Lark founded?")
+    history = Hit("https://lark.test/history", "Lark history")
+    assert ordered_urls("When was Lark founded?", [archive, post, history])[0] == history.url
+
+
+def test_same_year_updates_use_real_dates_and_skip_stale_docs():
+    old = Hit("https://lark.test/old", "Lark bulletin", date="2024-02-21")
+    new = Hit("https://lark.test/new", "Lark bulletin", date="2024-10-10")
+    assert ordered_urls("latest Lark bulletin", [old, new])[0] == new.url
+    replaced = Hit("https://lark.test/docs/v13/", "Lark manual (superseded)")
+    active = Hit("https://lark.test/docs/v12/", "Lark manual")
+    assert ordered_urls("Lark manual", [replaced, active])[0] == active.url
+
+
+def test_manual_footer_version_does_not_replace_the_release_in_the_title():
+    hits = [Hit(f"https://lark.test/4.2/{i}", f"Changes {label} — Lark 4.2.1 documentation")
+            for i, label in enumerate(["index", "Lark 4.1", "Lark 4.2", "Lark 4.2"])]
+    urls = ordered_urls("latest and previous Lark editions", hits)
+    assert urls[:2] == [hits[2].url, hits[1].url]
+
+
+@pytest.mark.parametrize("bad", ["not available", "2023-02-29", "03/04/2025"])
+def test_broken_metadata_does_not_hide_valid_fallback(bad):
+    from engine.search import _hits_from_json
+
+    data = [{"url": "/item", "dateModified": bad, "updated": "2025-06-03",
+             "datePublished": "2020-01-01"}]
+    assert _hits_from_json(data, "https://paper.test/")[0].date == "2025-06-03"
+
+
+@pytest.mark.parametrize("path", ["2024-02/29", "2024/02-29", "2023/02/29", "2024/02"])
+def test_incomplete_or_inconsistent_paths_are_undated(path):
+    hit = Hit(f"https://paper.test/{path}/entry", "Paper bulletin")
+    result, = opened("latest Paper bulletin", [(hit, "<p>Read the bulletin.</p>")])
+    assert result.hit.date is None and "No date" in result.why
+
+
+def test_future_publication_cannot_pass_an_age_limit():
+    from datetime import date, timedelta
+
+    today = date.today()
+    hits = [Hit(f"https://paper.test/{i}", "Paper bulletin", date=(today + timedelta(days=i)).isoformat())
+            for i in [90, 0]]
+    pages = [(hit, "<p>Read the bulletin.</p>") for hit in hits]
+    current, future = opened("latest Paper bulletin", pages, days=3)
+    assert current.hit == hits[1]
+    assert future.hit.date is None and "unverified" in future.why
+
+
+def test_latest_two_docs_does_not_interpret_the_count_as_version_two():
+    from itertools import permutations
+
+    hits = [Hit(f"https://fern.test/v{v}/", f"Fern manual v{v}") for v in ["2", "9", "10", "10.1"]]
+    for order in permutations(hits):
+        assert ordered_urls("latest 2 Fern documentation", order)[:2] == [hits[3].url, hits[2].url]
+
+
+def test_previous_annual_edition_skips_dated_reprints_and_software_versions():
+    hits = [
+        Hit("https://fern.test/annual", "Fern survey 2025"),
+        Hit("https://fern.test/reprint", "Fern survey 2025", date="2025-04-12"),
+        Hit("https://fern.test/tools", "Fern survey software v9"),
+        Hit("https://fern.test/previous", "Fern survey 2024"),
+    ]
+    urls = ordered_urls("latest and previous Fern survey", hits)
+    assert urls[:2] == [hits[0].url, hits[3].url]
+
+
+def test_previous_edition_respects_age_limit():
+    from datetime import date
+
+    stamp = date.today().isoformat()
+    hits = [Hit(f"https://fern.test/{i}", f"Fern survey {year}", date=day)
+            for i, (year, day) in enumerate([(2025, stamp), (2025, stamp), (2024, "2020-05-01")])]
+    results = opened("latest and previous Fern survey", [(h, "<p>Survey.</p>") for h in hits], 7)
+    assert results[-1].hit == hits[2]
+
+
+def test_dated_url_is_not_a_manual_version():
+    dated = Hit("https://fern.test/2025/01/10/intro", "Fern manual")
+    version = Hit("https://fern.test/docs/v9/intro", "Fern manual")
+    assert ordered_urls("Fern manual", [dated, version])[0] == version.url
+
+
+def test_explicit_version_cannot_promote_an_unrelated_product():
+    other = Hit("https://pine.test/v3/", "Pine data loader v3")
+    relevant = Hit("https://fern.test/v4/", "Fern data loader v4")
+    assert ordered_urls("Fern data loader version 3", [other, relevant])[0] == relevant.url
+
+
+@pytest.mark.parametrize("label", ["beta", "alpha 2", "RC1", "release candidate", "preview"])
+def test_stable_docs_beat_previews_unless_requested(label):
+    stable = Hit("https://fern.test/v7/", "Fern v7 manual")
+    preview = Hit("https://fern.test/v8/", f"Fern v8 {label} manual")
+    hits = [preview, stable]
+    assert ordered_urls("Fern documentation", hits)[0] == stable.url
+    assert ordered_urls(f"Fern v8 {label} documentation", hits)[0] == preview.url
+
+
+def test_previous_release_skips_a_preview_between_stable_versions():
+    hits = [Hit(f"https://fern.test/{i}/", f"Fern v{v} manual") for i, v in enumerate(["7", "7.5 beta", "8"])]
+    urls = ordered_urls("latest and previous Fern documentation", hits)
+    assert urls[:2] == [hits[2].url, hits[0].url]
+
+
+def test_preview_feature_in_manual_is_not_a_preview_release():
+    old = Hit("https://fern.test/v7/", "Fern v7 print preview")
+    new = Hit("https://fern.test/v8/", "Fern v8 print preview")
+    assert ordered_urls("Fern print preview documentation", [old, new])[0] == new.url
+
+
+def test_numbered_manual_home_beats_release_notes_for_generic_docs():
+    guide = Hit("https://elm.test/3.13/", "3.13 Documentation")
+    notes = Hit("https://elm.test/3.14/changes/3.13.html", "Changes in Elm 3.13 — Elm 3.14 Documentation")
+    assert ordered_urls("Elm 3.13 documentation", [notes, guide])[0] == guide.url
+    assert ordered_urls("Changes in Elm 3.13", [guide, notes])[0] == notes.url
+
+
+def test_current_alias_without_trailing_slash():
+    old = Hit("https://elm.test/docs/v2", "Elm reference")
+    current = Hit("https://elm.test/docs/stable", "Elm reference")
+    assert ordered_urls("Elm documentation", [old, current])[0] == current.url
+
+
+@pytest.mark.parametrize("suffix", ["rc1", "a2", "b3"])
+def test_attached_preview_marker_in_version(suffix):
+    stable = Hit("https://elm.test/manual", "Elm v4.0 manual")
+    upcoming = Hit("https://elm.test/next", f"Elm v5.0{suffix} manual")
+    assert ordered_urls("Elm documentation", [upcoming, stable])[0] == stable.url
+    assert ordered_urls(f"Elm v5.0{suffix} documentation", [stable, upcoming])[0] == upcoming.url
