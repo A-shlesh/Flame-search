@@ -22,7 +22,7 @@ const paths = {
   scan:"M3 9V3h6 M15 3h6v6 M3 15v6h6 M21 15v6h-6 M7 9h10 M7 13h10 M7 17h5",
   shield:"M12 2L3 6v6q0 6 9 10 9-4 9-10V6z M8 12l3 3 5-6",
   pulse:"M2 12h5l3-9 4 18 3-9h5",terminal:"M4 5l7 7-7 7 M13 19h8",
-  arrow:"M3 12h18 M14 5l7 7-7 7", right:"M9 5l7 7-7 7",up:"M5 19L19 5 M6 5h13v13"
+  arrow:"M3 12h18 M14 5l7 7-7 7", right:"M9 5l7 7-7 7"
 };
 function icon(key) {
   return '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[key]+'"/></svg>';
@@ -42,18 +42,6 @@ ${repeat(9,j=>`<path d="M4 ${j*10+5}h${j%3===2?47:79}"/>`)}</g></g>`)}
 <g transform="translate(0 -54) scale(1 .5)"><circle r="46" fill="white"/>${repeat(8,i=>`<circle r="${10+i*5}" opacity=".65"/>`)}<circle r="6" fill="#111827"/></g>
 <path d="M0 -54V-130h69 M70 -133v6m-3-3h6 M-115 0h-37v66 M-155 66h6m-3-3v6"/>
 <g fill="#111827" stroke="none">${repeat(4,i=>`<circle cx="115" cy="${54-i*36}" r="2.5"/>`)}</g>`,310);
-const patterns = [
-  repeat(19,i=>`<rect x="-46" y="-46" width="92" height="92" transform="rotate(${i*3.6})" opacity=".56"/>`),
-  repeat(28,i=>`<ellipse rx="63" ry="32" transform="rotate(${i*6.43})" opacity=".53"/>`),
-  repeat(24,i=>`<path d="M-118 ${i*2-12}C-45 ${i*5-160} -46 ${170-i*4} 5 ${i*3-21}S70 ${i*6-87} 118 ${i*2-14}" opacity=".6"/>`),
-  repeat(13,i=>`<circle cx="${i*7-42}" r="52" opacity=".55"/>`)
-];
-all(".art").forEach((el,i)=>{
-  el.innerHTML=grid(i+1,i===2?'<g transform="translate(0 11) scale(.86 .67)">'+patterns[i]+'</g>':patterns[i],158);
-  el.append(make("span","0"+(i+1)));
-  el.nextElementSibling.insertAdjacentHTML("beforebegin",icon("up"));
-});
-
 // Navigation and requests
 const output=$("#output"), statusLine=$("#status"), ask=$("#ask");
 const historyItems=[], watches=new Map();
@@ -80,12 +68,13 @@ function navigate() {
   comparison.hidden=true;
   begin("");
   output.replaceChildren();
-  all(".view").forEach(el=>el.hidden=el.id!==view && !(view==="search" && el.id==="history"));
+  all(".view").forEach(el=>el.hidden=el.id!==view);
   all("nav a").forEach(a=>{
     a.classList.toggle("active",a.hash==="#"+view);
     if (a.classList.contains("active")) $("#section").textContent=a.childNodes[1].textContent;
   });
-  $("#tools").hidden=false;
+  $("#search").classList.remove("compact");
+  if($("nav details a.active")) $("nav details").open=true;
   recent();
   window.scrollTo(0,0);
 }
@@ -149,9 +138,9 @@ ask.onsubmit=async event=>{
   if(!query) return;
   const signal=begin("Finding and ranking sources…"), start=performance.now();
   output.replaceChildren();
-  $("#tools").hidden=true;
+  $("#search").classList.add("compact");
+  $("nav details").open=false;
   comparison.hidden=true;
-  $("#history").hidden=true;
   historyItems.unshift({query,role,age});
   historyItems.splice(20);
   try {
