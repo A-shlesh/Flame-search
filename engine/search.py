@@ -195,7 +195,7 @@ def _clean(hits: list[Hit], base_url: str) -> list[Hit]:
 ROLE_TOPICS = (
     ({"finance", "financial", "accountant", "procurement"}, ("cost pricing", "billing fees")),
     ({"engineer", "engineering", "developer"}, ("API limits", "implementation integration")),
-    ({"security", "auditor", "cybersecurity"}, ("isolation permissions", "patching vulnerabilities")),
+    ({"security", "auditor", "cybersecurity"}, ("security isolation permissions", "patching vulnerabilities")),
 )
 
 
@@ -225,11 +225,17 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
             continue
         seen = set()
         for position, hit in enumerate(result, 1):
-            if hit.url in seen:
+            parts = urlsplit(hit.url)
+            params = parse_qsl(parts.query, keep_blank_values=True)
+            kept = [(k, v) for k, v in params if k.lower() not in {"refer", "ref", "gclid", "fbclid"} and not k.lower().startswith("utm_")]
+            query_key = urlencode(kept) if len(kept) != len(params) else parts.query
+            key = parts._replace(query=query_key, fragment="").geturl()
+            if key not in hits or hit.url == key:
+                hits[key] = hit
+            if key in seen:
                 continue
-            seen.add(hit.url)
-            hits.setdefault(hit.url, hit)
-            scores[hit.url] = scores.get(hit.url, 0) + 1 / (60 + position)
+            seen.add(key)
+            scores[key] = scores.get(key, 0) + 1 / (60 + position)
     if all(isinstance(result, Exception) for result in lists):
         raise lists[0]
     return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

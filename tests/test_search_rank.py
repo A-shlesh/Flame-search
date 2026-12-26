@@ -176,3 +176,51 @@ def test_role_search_preserves_completed_results_when_variant_times_out():
 
     hits = asyncio.run(search_for_role(lookup, "query", "finance", timeout=0.05))
     assert hits == [shared, other]
+
+
+@pytest.mark.parametrize("role", ["finance", "engineering", "security"])
+def test_original_beats_blog_with_role_keywords(role):
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    from engine.search import role_topics
+
+    topic = " ".join(role_topics(role))
+    official = Hit("https://docs.pine.test/plans", "Pine runtime plans")
+    blog = Hit("https://example.test/list", "Pine runtime plans " + topic)
+    ctx = QueryContext("Pine runtime plans", role)
+    assert rank_hits([blog, official], ctx)[0].hit == official
+    pages = [Candidate(h, None, problem="timeout") for h in (blog, official)]
+    top = asyncio.run(rank_candidates(pages, ctx))[0]
+    assert top.hit == official and "slow to open" in top.why.lower()
+
+
+@pytest.mark.parametrize("query,title,wrong", [
+    ("Larch 2024 annual report", "Larch 2024 annual report", "Larch 2023 annual report"),
+    ("Elm v. Reed opinion", "Elm v. Reed", "Elm v. Green"),
+])
+def test_exact_primary_document_survives_timeout(query, title, wrong):
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    wanted = Hit("https://records.gov/a", title, "A discussion of top 10 and affiliate links.")
+    other = Hit("https://records.gov/b", wrong)
+    doc = Document(other.url, 200, wrong, None, (Slice("s", "section", "", (), wanted.snippet),))
+    found = [Candidate(other, doc), Candidate(wanted, None, problem="timeout")]
+    result = asyncio.run(rank_candidates(found, QueryContext(query)))
+    assert result[0].hit == wanted and all(r.trust > 0.3 for r in result)
+
+
+def test_role_explanation_uses_evidence_and_skips_filler():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    hit = Hit("https://pine.test", "Guide", "Cooking times for beans.")
+    result, = asyncio.run(rank_candidates([Candidate(hit, None)], QueryContext("beans", "a fan of cooking")))
+    assert hit.snippet in result.why and "Covers a" not in result.why
+
+
+def test_tracking_variants_share_one_vote_but_page_parameters_stay():
+    from engine.search import search_for_role
+    async def lookup(q):
+        return [Hit("https://pine.test/?p=1" + suffix, "Guide") for suffix in
+                ("&refer=friend", "&ref=other", "&utm_source=mail", "")] + [Hit("https://pine.test/?p=2", "Next")]
+    hits = asyncio.run(search_for_role(lookup, "guide", None))
+    assert len(hits) == 2 and hits[-1].url.endswith("p=2")

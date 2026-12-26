@@ -39,7 +39,7 @@ class RankedHit:
 
 def trust_score(hit: Hit, context: QueryContext) -> float:
     """Hook: 0 to 1, returned to the agent as `trust`. 0.5 means "not assessed"."""
-    return 0.5
+    return _evidence(hit, "", context.query)[0]
 
 
 def freshness_score(hit: Hit, context: QueryContext) -> float:
@@ -50,7 +50,10 @@ def freshness_score(hit: Hit, context: QueryContext) -> float:
 def role_score(hit: Hit, context: QueryContext) -> float:
     """Hook: added to the hit's score. Use context.role."""
     topics = set(tokenize(" ".join(role_topics(context.role))))
-    return 0.3 * len(topics.intersection(tokenize(hit.title + " " + hit.snippet)))
+    topics -= STOPWORDS
+    title_terms = topics.intersection(tokenize(hit.title))
+    snippet_terms = topics.intersection(tokenize(hit.snippet))
+    return min(2, len(title_terms)) * 0.6 + min(3, len(snippet_terms)) * 0.12
 
 
 # --- BM25 -----------------------------------------------------------------------------
@@ -140,6 +143,7 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     for i, hit in enumerate(hits):
         total = scores[i] + freshness_score(hit, context) + role_score(hit, context)
         trust = min(max(trust_score(hit, context), 0.0), 1.0)
+        total += _priority(hit, context, trust)
         ranked.append((total, RankedHit(hit, trust, _why(hit, context.query))))
     ranked.sort(key=lambda pair: -pair[0])
     return [item for _, item in ranked]
@@ -153,35 +157,70 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
     best = max(matches, default=0) or 1
     ranked = []
     for c, body, text, match in zip(found, bodies, texts, matches):
-        problem = c.problem or next((w.code for w in c.warnings
-                                     if w.code in {"login_required", "not_found"}), "")
-        if problem or not body.strip() or (c.doc and c.doc.status >= 400):
-            result = RankedHit(c.hit, 0.1, f"Page unavailable ({problem or 'no usable text'}).")
-            ranked.append((-10 + match / best, result))
+        warnings = {w.code for w in c.warnings}
+        status = c.doc.status if c.doc else None
+        fatal = {"blocked", "not_found", "login_required"} & (warnings | {c.problem})
+        if fatal or status in (401, 403, 404, 410):
+            reason = min(fatal) if fatal else f"HTTP {status}"
+            ranked.append((-100 + match / best, RankedHit(c.hit, 0.1, f"Page unavailable ({reason}).")))
             continue
         trust, reason = _evidence(c.hit, body, context.query)
-        terms = set(tokenize(" ".join(role_topics(context.role)))) & set(tokenize(text))
+        topics = set(tokenize(" ".join(role_topics(context.role)))) - STOPWORDS
+        terms = topics.intersection(tokenize(text))
         why = reason
+        if c.problem == "timeout":
+            why += " Slow to open. Ranked using the search result."
         if terms:
-            why += " Covers " + ", ".join(sorted(terms)) + "."
-        identifiers = re.findall(r"\b[\w.-]*\d[\w.-]*\b", context.query.lower())
-        exact = sum(bool(re.search(r"(?<![\w.-])" + re.escape(identifier) + r"(?![\w.-])", text, re.I)) for identifier in set(identifiers))
-        score = match / best + 2 * trust + min(len(terms), 4) * 0.5 + min(exact, 3) * 0.3
+            excerpt = _why(c.hit, " ".join(sorted(terms))) if c.hit.snippet else c.hit.title
+            if terms & {"pricing", "billing", "fee", "cost"}:
+                why += " Helps compare prices and billing terms."
+            elif terms & {"api", "limit", "implementation", "integration"}:
+                why += " Provides implementation details or service limits."
+            elif terms & {"security", "isolation", "permission", "patching", "vulnerability"}:
+                why += " Describes security controls or access requirements."
+            else:
+                why += " " + excerpt
+        score = match / best + trust + _priority(c.hit, context, trust)
+        score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         ranked.append((score, RankedHit(c.hit, trust, why[:300])))
     return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])]
 
 
 def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     host = (urlsplit(hit.url).hostname or "").lower()
+    labels = host.split(".")
+    brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
+    if host.endswith((".gov", ".gov.uk")) or brand in (set(tokenize(query)) - STOPWORDS):
+        return 0.95, "Published by a government or the organization named in the search."
     measured = re.search(r"\bwe (measured|tested|ran|observed)\b", body, re.I)
     if measured and re.search(r"\d+(?:\.\d+)?\s*(?:ms|seconds?|hours?|kg|mb\b|%)", body, re.I):
         return 0.9, "Reports first-hand measurements with units."
-    if re.search(r"affiliate (?:link|commission)|top 10", hit.title + " " + body, re.I):
-        return 0.3, "Contains an affiliate disclosure or a ranked list."
-    names = set(tokenize(query)) - STOPWORDS
-    if host.endswith((".gov", ".gov.uk")) or names.intersection(host.split(".")[-2:-1]):
-        return 0.8, "Published by a government or a domain named in the query."
-    return 0.5, "Page opened successfully. Source authority is unconfirmed."
+    if re.search(r"\btop\s+10\b|affiliate (?:link|commission)", hit.title, re.I):
+        return 0.3, "Title identifies a ranked list or affiliate content."
+    return 0.5, "Source authority is unconfirmed."
+
+
+def _priority(hit: Hit, context: QueryContext, trust: float) -> float:
+    """Prefer matching primary sources and distinguish similar filings and opinions."""
+    query = context.query.lower()
+    title = hit.title.lower()
+    words = set(tokenize(query)) - STOPWORDS
+    title_words = set(tokenize(title))
+    score = 4.0 if trust == 0.95 and words.intersection(title_words | set(tokenize(hit.snippet))) else 0
+    if re.search(r"annual report|10[- ]?k|\bv[.]?\s", query):
+        names = words - {"annual", "report", "10", "k", "v", "case", "opinion", "for"}
+        score += 4 * len(names & title_words) / max(1, len(names))
+        years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
+        filing_url = re.search(r"(?:archive|filing|annual.report)", hit.url, re.I)
+        if filing_url and years and any(re.search(year + r"(?:1231|0930|0630|0331)", hit.url) for year in years):
+            score += 5
+            if re.search(r"10[- ]?k", query) and re.search(
+                r"10[- ]?k|annual report pursuant to section", title + " " + hit.snippet, re.I
+            ):
+                score += 3
+        if years and years <= title_words:
+            score += 2
+    return score
 
 
 def _why(hit: Hit, query: str) -> str:
