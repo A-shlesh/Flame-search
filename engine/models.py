@@ -1,0 +1,95 @@
+"""Types shared by every module. Contract shapes live here; behaviour does not."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+CONTRACT = "agent-search/1"
+KINDS = ("section", "table", "chart")
+WARNING_CODES = ("login_required", "not_found", "outdated", "injection", "partial", "other")
+ERROR_CODES = ("unsupported", "blocked", "not_found", "internal")
+
+
+class EngineError(Exception):
+    """A failure the caller sees as {"error": {code, message}}.
+
+    Never put account values, keys or page text in the message.
+    """
+
+    def __init__(self, code: str, message: str):
+        assert code in ERROR_CODES
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class Account:
+    """Login details for one test site. Hidden from repr so they can't be logged."""
+
+    username: str = field(default="", repr=False)
+    password: str = field(default="", repr=False)
+    login_url: str = field(default="", repr=False)
+    cookie: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
+class Warning:
+    code: str
+    detail: str
+
+    def as_dict(self) -> dict:
+        return {"code": self.code, "detail": self.detail[:300]}
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    url: str  # final URL, after redirects
+    status: int
+    content_type: str  # lower case, without parameters
+    text: str
+    truncated: bool = False  # the size or time limit cut the body short
+
+
+@dataclass(frozen=True)
+class Slice:
+    slice_id: str
+    kind: str
+    title: str
+    path: tuple[str, ...]  # headings from the top of the page down to this slice
+    text: str  # source wording only
+
+    @property
+    def content(self) -> str:
+        """What /open returns: the heading path, a blank line, then the source text."""
+        path = " > ".join(self.path)
+        return f"{path}\n\n{self.text}" if path else self.text
+
+
+@dataclass(frozen=True)
+class Document:
+    url: str
+    status: int
+    title: str
+    date: str | None
+    slices: tuple[Slice, ...]
+    truncated: bool = False
+    has_password_field: bool = False
+    hidden_text: str = ""  # text the page hides from people; kept for safety checks
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One search result before ranking. List order is the source's own order."""
+
+    url: str
+    title: str
+    snippet: str = ""
+    date: str | None = None
+
+
+@dataclass(frozen=True)
+class QueryContext:
+    query: str
+    role: str | None = None
+    max_age_days: int | None = None
