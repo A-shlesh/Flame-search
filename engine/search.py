@@ -90,7 +90,9 @@ def make_provider(settings: Settings) -> WebProvider:
     except KeyError:
         known = ", ".join(sorted(PROVIDERS))
         raise SystemExit(f"Unknown SEARCH_PROVIDER. Known providers: {known}") from None
-    return WithSources(web)
+    from .you_search import with_backup  # it needs this module first
+
+    return WithSources(with_backup(web))
 
 
 # --- one site's own search --------------------------------------------------------------
