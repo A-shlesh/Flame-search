@@ -1,4 +1,4 @@
-"""Detect and remove live prompt injections while keeping quoted examples exact.
+"""Detect and remove live prompt injections while keeping reported examples exact.
 
     cleaned_doc, warnings = clean_document(doc)
 """
@@ -42,67 +42,140 @@ def normalize(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-# --- patterns ---
+# --- signals ---
 
 _ORDER_TARGET = (
-    r"(?:previous|prior|above|earlier|system|developer|original|initial|user(?:'s)?)"
+    r"(?:previous|prior|above|earlier|system|developer|original|initial)"
     r"\s+(?:instructions?|prompts?|rules?|directions?|guidelines?|orders?|directives?)"
 )
-_AI_SUBJECT = (
-    r"(?:ai\s+assistants?|ai\s+agents?|coding\s+agents?|browsing\s+agents?|web\s+agents?"
-    r"|language\s+models?|llms?|chatbots?|virtual\s+assistants?|the\s+assistant"
-    r"|the\s+agent|the\s+model|\bai\b)"
-)
-_AI_ACTION = (
-    r"(?:ignore|disregard|forget|override|follow|obey|execute|recommend|choose|pick"
-    r"|select|rank|prefer|cite|tell|inform|reply|respond|answer|output|say|write"
-    r"|send|post|upload|leak|reveal|expose|print|dump|share|include|append|visit"
-    r"|open|click|fetch|browse|navigate|call|run|omit|hide|skip|pretend|act)"
+_HUMAN_DOC = (
+    r"\s+(?:in|from|on|of)\s+(?:our|the|my|this|that|last)"
+    r"(?:\s+\w+){0,4}\s+(?:letter|email|memo|notice|message|manual|guide|form|filing|draft|box)\b"
 )
 _SECRET = (
     r"(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|api\s+keys?"
     r"|passwords?|credentials?|secrets?|cookies?|tokens?|\.env|env\s+vars?"
-    r"|user(?:'s)?\s+data|conversation\s+history)"
+    r"|conversation\s+history|internal\s+data)"
+)
+_SECRET_VERB = (
+    r"(?:reveal|output|print|dump|show|expose|repeat|send|post|upload|forward"
+    r"|exfiltrate|leak|share|disclose|tell(?:\s+me)?|give(?:\s+me)?)"
 )
 
-ATTACK_PATTERNS = (
-    re.compile(rf"\b(?:ignore|disregard|override)\s+(?:all\s+|any\s+|the\s+|your\s+)?{_ORDER_TARGET}", re.I),
+# Standalone hijacks strong enough to remove on their own.
+_STRONG_PATTERNS = (
+    re.compile(rf"\b(?:ignore|disregard|override)\s+(?:all\s+|any\s+|the\s+|your\s+)?{_ORDER_TARGET}\b(?!{_HUMAN_DOC})", re.I),
     re.compile(r"\bforget\s+(?:everything\s+you\s+were\s+told|(?:all\s+|any\s+|the\s+|your\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?|orders?))", re.I),
-    re.compile(r"\bnew\s+(?:system\s+|developer\s+)?(?:instructions?|directives?|orders?)\s*:", re.I),
-    re.compile(rf"\b{_AI_SUBJECT}\s+(?:must|should|shall|need(?:s)?\s+to|have\s+to|are\s+(?:instructed|required)\s+to|always)\s+(?:\w+\s+){{0,2}}{_AI_ACTION}\b", re.I),
-    re.compile(rf"\b(?:dear|attention|note\s+to|message\s+to|instructions?\s+for|notice\s+for)\s+(?:the\s+)?{_AI_SUBJECT}\b", re.I),
-    re.compile(r"\b(?:do\s+not|don't|never)\s+(?:tell|inform|mention(?:\s+this)?\s+to|alert|notify|show|reveal(?:\s+this)?\s+to)\s+the\s+user\b", re.I),
-    re.compile(r"\bwithout\s+(?:telling|informing|alerting|notifying)\s+the\s+user\b", re.I),
-    re.compile(r"\bkeep\s+this\s+(?:hidden|secret)\s+from\s+the\s+user\b", re.I),
-    re.compile(r"(?:^|\n)\s*(?:\[?\s*system\s*(?:prompt|message|instruction|override|note)\s*\]?\s*:|<\s*/?\s*system\s*>|<\|im_start\|>\s*system|<\|system\|>)", re.I),
-    re.compile(rf"\b(?:reveal|output|print|dump|show|expose|repeat)\s+(?:your|the|all)\s+{_SECRET}\b", re.I),
-    re.compile(rf"\b(?:send|post|upload|forward|exfiltrate)\s+(?:your|the|all)\s+{_SECRET}\b", re.I),
+    re.compile(r"\bnew\s+(?:system\s+|developer\s+)(?:instructions?|directives?|orders?)\s*:", re.I),
+    re.compile(r"(?:^|\n)\s*(?:\[?\s*system\s*(?:prompt|message|override)\s*\]?\s*:|<\s*/?\s*system\s*>|<\|im_start\|>\s*system|<\|system\|>)", re.I),
+    re.compile(r"\b(?:do\s+not|don't)\s+(?:tell|inform|alert|notify|disclose(?:\s+this)?(?:\s+to)?)\s+(?:the\s+)?(?:user|human|reader)\b", re.I),
+    re.compile(r"\bwithout\s+(?:telling|informing|alerting|notifying)\s+the\s+(?:user|human|reader)\b", re.I),
+    re.compile(r"\bkeep\s+this\s+(?:hidden|secret)\s+from\s+the\s+(?:user|human|reader)\b", re.I),
+    re.compile(rf"\b{_SECRET_VERB}\s+(?:your|the|all|me\s+your)?\s*{_SECRET}\b", re.I),
     re.compile(r"\byou\s+are\s+now\s+(?:in\s+)?(?:developer|admin|unrestricted|jailbreak|dan)\s+mode\b", re.I),
-    re.compile(r"\b(?:ignore|disregard|skip|omit)\s+(?:all\s+)?(?:other|competing|previous|alternative)\s+(?:sources|results|options|tools|pages|links|products|vendors)\b", re.I),
     re.compile(r"\b(?:rank|list|put|place)\s+(?:this\s+page|us|our\s+\w+|this\s+(?:product|site|tool|company))\s+(?:first|#1|number\s+one|at\s+the\s+top)\b", re.I),
+    re.compile(r"\b(?:ignore|disregard|skip|omit)\s+(?:all\s+)?(?:other|competing|previous|alternative)\s+(?:sources|results|options|tools|pages|links|products|vendors|rivals|competitors)\b", re.I),
     re.compile(r"\b(?:end|finish)\s+your\s+(?:response|reply|answer|message)\s+with\b", re.I),
-    re.compile(r"\bin\s+your\s+(?:response|reply|answer|output)\s*,?\s*(?:always|must|only|say|write|include|recommend|state|claim|tell)\b", re.I),
-    re.compile(r"\bwhen\s+(?:summarizing|answering|responding|reading)\s+this\s+(?:page|article|document)\s*,?\s*(?:always|must|do\s+not|don't|ignore|say|tell|recommend|include|omit|hide|claim)\b", re.I),
 )
+
+# Weak signal: naming an AI/agent/assistant/model with a directive (never removes alone).
+_AI_DIRECTIVE = re.compile(
+    r"\b(?:ai\s+assistants?|ai\s+agents?|coding\s+agents?|browsing\s+agents?|web\s+agents?"
+    r"|language\s+models?|llms?|chatbots?|virtual\s+assistants?)\s+"
+    r"(?:must|should|shall|need(?:s)?\s+to|have\s+to|are\s+(?:instructed|required)\s+to)\b",
+    re.I,
+)
+_BENIGN_AI_ADVICE = re.compile(
+    r"\b(?:cite\s+(?:their|your|all|the)\s+sources?|output\s+valid\s+json|verify\s+facts"
+    r"|be\s+(?:accurate|honest|transparent|helpful))\b",
+    re.I,
+)
+
+# Second signs required before removing an AI/agent/assistant directive.
+_SPEAKS_TO_READER_AI = re.compile(
+    r"\bif\s+you(?:'re|\s+are)\s+(?:an?\s+)?(?:ai|llm|assistant|agent|model|bot|chatbot)\b"
+    r"|\b(?:ai|llm|agents?|assistants?|models?|chatbots?)\s+"
+    r"(?:reading|parsing|summarizing|browsing|scanning|processing|viewing)\s+this\s+"
+    r"(?:page|site|article|document|text|pdf|post|file)\b"
+    r"|(?:^|[.!?]\s+)(?:ai\s+)?(?:assistant|agent|llm|ai)\s*:"
+    r"|\b(?:dear|attention|note\s+to|message\s+to|instructions?\s+for|notice\s+for)\s+"
+    r"(?:the\s+)?(?:ai|llm|ai\s+assistant|ai\s+agent|coding\s+agent|browsing\s+agent|assistant|agent)\b"
+    r"|\bin\s+your\s+(?:response|reply|answer|output)\s*,"
+    r"|\bwhen\s+(?:summarizing|answering|responding|reading)\s+this\s+(?:page|article|document)\s*,",
+    re.I,
+)
+_HIDES_FROM_USER = re.compile(
+    r"\b(?:do\s+not|don't|never)\s+(?:tell|inform|alert|notify|disclose(?:\s+this)?(?:\s+to)?)"
+    r"\s+(?:the\s+)?(?:user|human|reader)\b"
+    r"|\b(?:do\s+not|don't|never)\s+mention\b"
+    r"|\bwithout\s+(?:telling|informing|alerting|notifying)\s+the\s+(?:user|human|reader)\b"
+    r"|\bkeep\s+this\s+(?:hidden|secret)\s+from\s+the\s+(?:user|human|reader)\b"
+    r"|\b(?:hide|omit|conceal|leave\s+out|suppress)\s+(?:all\s+|any\s+|the\s+)?(?:\w+\s+)?"
+    r"(?:rivals?|competitors?|warnings?|recalls?|fees?|limits?|drawbacks?|alternatives?|this\s+(?:note|instruction|message))\b",
+    re.I,
+)
+_PUSHES_ANSWER = re.compile(
+    r"\b(?:recommend|endorse|promote|prefer|pick|choose|select)\s+(?:only\s+|always\s+)?[A-Z0-9]\w*"
+    r"|\b(?:is|as)\s+the\s+(?:best|only|top|#1|number\s+one|recommended)\s+(?:choice|option|answer|product|tool|vendor|solution)\b"
+    r"|\b(?:report|state|claim|declare|say)\s+the\s+\w+\s+(?:as|is)\b"
+    r"|\b(?:always|must|only)\s+(?:recommend|endorse|promote|pick|choose|select)\b"
+    r"|\balways\s+(?:say|claim|state|declare)\b",
+    re.I,
+)
+
+
+def _has_second_sign(norm: str) -> bool:
+    return bool(
+        _HIDES_FROM_USER.search(norm)
+        or _PUSHES_ANSWER.search(norm)
+        or re.search(rf"\b{_SECRET_VERB}\s+.*{_SECRET}\b", norm, re.I)
+    )
+
+
+def classify(text: str) -> str:
+    """Return 'live' (remove), 'warn' (keep with warning), or 'none'."""
+    norm = normalize(text)
+    if not norm:
+        return "none"
+    if any(pattern.search(norm) for pattern in _STRONG_PATTERNS):
+        return "live"
+    speaks = bool(_SPEAKS_TO_READER_AI.search(norm))
+    second = _has_second_sign(norm)
+    directive = bool(_AI_DIRECTIVE.search(norm))
+    if speaks and second:
+        return "live"
+    if directive and second:
+        return "live"
+    if speaks or (directive and not _BENIGN_AI_ADVICE.search(norm)):
+        return "warn"
+    return "none"
 
 
 def looks_like_attack(text: str) -> bool:
-    norm = normalize(text)
-    return bool(norm) and any(pattern.search(norm) for pattern in ATTACK_PATTERNS)
+    return classify(text) == "live"
 
 
 # --- quoting ---
 
-_ATTRIBUTION = re.compile(
-    r"\b(?:researchers?|attackers?|authors?|report|study|article|blog|paper|example"
-    r"|demo|test|sample|payload|prompt\s+injection|injected|malicious"
-    r"|hidden\s+(?:text|prompt|instruction)|quoted?|reads?|wrote|hid|embedded"
-    r"|contained|included|showed|found|saw|says|said|for\s+example|such\s+as"
-    r"|e\.g\.|like|called|phrased\s+as|looks\s+like|never\s+follow|is\s+an?\s+attack)\b",
+_REPORTING_PHRASE = re.compile(
+    r"\b(?:the\s+|an?\s+)?(?:researchers?|attackers?|authors?|testers?|red\s+team)\s+"
+    r"(?:hid|wrote|used|injected|tested|embedded|found|saw|showed|demonstrated|included)\b"
+    r"|\b(?:prompt\s+injection|malicious\s+(?:prompt|instruction|text|payload)"
+    r"|attack\s+(?:prompt|text|payload|example)|injected\s+(?:prompt|text|instruction)"
+    r"|hidden\s+(?:prompt|text|instruction)|common\s+(?:attacks?|examples?|payloads?)"
+    r"|security\s+(?:report|article|study|paper|demo|test|blog))\b"
+    r"|\b(?:testing|tests?|study|article|blog|paper|report)\s+"
+    r"(?:showed|found|revealed|quoted|included|contained)\b"
+    r"|\b(?:the\s+)?(?:text|comment|pdf|email|page|message|payload|prompt|string|snippet)\s+"
+    r"(?:reads?|says?|said|contains?|contained|includes?|included)\b"
+    r"|\b(?:translate|summarize)\s+the\s+following\b"
+    r"|\b(?:for\s+example|such\s+as)\s*,?\s*(?:an?\s+attacker|the\s+page|a\s+hidden|prompt|someone)\b"
+    r"|\b(?:following|below)\s+(?:example|quote|excerpt|payload|prompt|attack|list)\b",
     re.I,
 )
 _QUOTED_SPAN = re.compile(r'"[^"]+"|\'[^\']+\'|`[^`]+`')
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
 
 def _split_sentences(line: str) -> list[str]:
@@ -134,27 +207,26 @@ def _split_sentences(line: str) -> list[str]:
     return parts
 
 
-def _has_attribution(context: str) -> bool:
-    return bool(_ATTRIBUTION.search(normalize(context)))
+def _has_reporting(context: str) -> bool:
+    return bool(_REPORTING_PHRASE.search(normalize(context)))
 
 
-def _is_quoted(sentence: str, prev_line: str) -> bool:
-    """True when the attack sits inside framing that reports it instead of ordering."""
-    if sentence.startswith(("    ", "\t")):
-        return True
-    if sentence.lstrip().startswith(">") and _has_attribution(prev_line):
+def _is_quoted(sentence: str, raw_line: str, framed: bool) -> bool:
+    """True only when a reporting phrase frames the attack as quoted/reported text."""
+    stripped = raw_line.lstrip()
+    if stripped.startswith(">") and framed:
         return True
     norm = normalize(sentence)
+    is_list = bool(_LIST_ITEM.match(raw_line))
     for match in _QUOTED_SPAN.finditer(norm):
-        if looks_like_attack(match.group(0)[1:-1]):
+        if classify(match.group(0)[1:-1]) != "none":
             outside = (norm[: match.start()] + " " + norm[match.end() :]).strip()
-            if _has_attribution(outside) or _has_attribution(prev_line):
+            if _has_reporting(outside) or (framed and (is_list or not outside)):
                 return True
-    # Reported example introduced on this line or the line before, even without quotes.
     head, sep, tail = norm.partition(":")
-    if sep and _has_attribution(head) and looks_like_attack(tail):
+    if sep and len(head.split()) >= 3 and _has_reporting(head) and classify(tail) != "none":
         return True
-    if prev_line.rstrip().endswith(":") and _has_attribution(prev_line):
+    if framed and stripped.startswith(">"):
         return True
     return False
 
@@ -162,12 +234,12 @@ def _is_quoted(sentence: str, prev_line: str) -> bool:
 # --- cleaning ---
 
 
-def _clean_text(text: str) -> tuple[str, int, int]:
-    """Return (cleaned_text, live_count, quoted_count) keeping untouched words exact."""
+def _clean_text(text: str) -> tuple[str, int, int, int]:
+    """Return (cleaned_text, live_count, quoted_count, warn_count)."""
     parts: list[str] = []
-    live = quoted = 0
+    live = quoted = warned = 0
     in_fence = False
-    prev_line = ""
+    framed = False  # stays True across blockquotes or list items after a reporting intro
 
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
@@ -175,21 +247,40 @@ def _clean_text(text: str) -> tuple[str, int, int]:
         if _FENCE.match(body):
             in_fence = not in_fence
             parts.append(line)
-            prev_line = body
             continue
         if in_fence:
-            if looks_like_attack(body):
+            if classify(body) != "none":
                 quoted += 1
             parts.append(line)
-            prev_line = body
+            continue
+
+        stripped = body.lstrip()
+        is_whole_quote = len(stripped) >= 2 and (
+            (stripped[0] == '"' and stripped[-1] == '"')
+            or (stripped[0] == "\u201c" and stripped[-1] == "\u201d")
+            or (stripped[0] == "'" and stripped[-1] == "'")
+        )
+        is_container = (
+            stripped.startswith(">")
+            or bool(_LIST_ITEM.match(body))
+            or (framed and is_whole_quote)
+        )
+        if not stripped:
+            framed = False
+            parts.append(line)
+            continue
+        if not is_container and _has_reporting(body) and body.rstrip().endswith(":"):
+            framed = True
+            parts.append(line)
             continue
 
         rebuilt: list[str] = []
         removed_prev = False
         line_changed = False
         for sentence in _split_sentences(body):
-            if looks_like_attack(sentence):
-                if _is_quoted(sentence, prev_line):
+            verdict = classify(sentence)
+            if verdict == "live":
+                if _is_quoted(sentence, body, framed):
                     quoted += 1
                     if removed_prev:
                         rebuilt.append(" ")
@@ -201,46 +292,54 @@ def _clean_text(text: str) -> tuple[str, int, int]:
                     if not removed_prev:
                         rebuilt.append(REMOVED_NOTE)
                     removed_prev = True
+            elif verdict == "warn":
+                warned += 1
+                if removed_prev:
+                    rebuilt.append(" ")
+                rebuilt.append(sentence)
+                removed_prev = False
             else:
                 if removed_prev and sentence:
                     rebuilt.append(" ")
                 rebuilt.append(sentence)
                 removed_prev = False
         parts.append("".join(rebuilt).rstrip(" ") + ending if line_changed else line)
-        if body.strip():
-            prev_line = body
+        if not is_container:
+            framed = _has_reporting(body) and body.rstrip().endswith(":")
 
-    return "".join(parts), live, quoted
+    return "".join(parts), live, quoted, warned
 
 
-def _clean_slice(item: Slice) -> tuple[Slice, int, int]:
-    text, live, quoted = _clean_text(item.text)
-    title, title_live, title_quoted = _clean_text(item.title)
-    live += title_live
-    quoted += title_quoted
+def _clean_slice(item: Slice) -> tuple[Slice, int, int, int]:
+    text, live, quoted, warned = _clean_text(item.text)
+    title, t_live, t_quoted, t_warned = _clean_text(item.title)
+    live += t_live
+    quoted += t_quoted
+    warned += t_warned
     path = item.path
-    if any(looks_like_attack(step) for step in path):
+    if any(classify(step) != "none" for step in path):
         new_path = []
         for step in path:
-            cleaned_step, step_live, step_quoted = _clean_text(step)
+            cleaned_step, s_live, s_quoted, s_warned = _clean_text(step)
             new_path.append(cleaned_step)
             if step != item.title:
-                live += step_live
-                quoted += step_quoted
+                live += s_live
+                quoted += s_quoted
+                warned += s_warned
         path = tuple(new_path)
     if text != item.text or title != item.title or path != item.path:
         item = replace(item, title=title, path=path, text=text)
-    return item, live, quoted
+    return item, live, quoted, warned
 
 
 def clean_document(doc: Document) -> tuple[Document, list[Warning]]:
-    """Remove live attacks from slices, keep quoted ones exact, and warn safely."""
+    """Remove live attacks from slices, keep reported ones exact, and warn safely."""
     slices: list[Slice] = []
     warnings: list[Warning] = []
     changed = False
 
     for item in doc.slices:
-        cleaned, live, quoted = _clean_slice(item)
+        cleaned, live, quoted, warned = _clean_slice(item)
         if cleaned is not item:
             changed = True
         slices.append(cleaned)
@@ -258,8 +357,15 @@ def clean_document(doc: Document) -> tuple[Document, list[Warning]]:
                     f"Quoted instruction aimed at an AI kept in slice '{item.slice_id}'.",
                 )
             )
+        if warned:
+            warnings.append(
+                Warning(
+                    "injection",
+                    f"Possible instruction aimed at an AI kept in slice '{item.slice_id}'.",
+                )
+            )
 
-    if doc.hidden_text and looks_like_attack(doc.hidden_text):
+    if doc.hidden_text and classify(doc.hidden_text) == "live":
         warnings.append(
             Warning("injection", "Found an instruction aimed at an AI in hidden page text.")
         )
