@@ -386,7 +386,6 @@ def create_app(
     endpoint("/open", OpenIn, open_)
 
     # Extras come last, so they can't replace a contract endpoint.
-    app.state.settings = settings
     app.state.load = load
     for router in _find_routers():
         app.include_router(router)
