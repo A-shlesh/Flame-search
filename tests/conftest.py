@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -107,9 +108,16 @@ class Site(BaseHTTPRequestHandler):
             self.reply("<h1>Missing</h1>", 404)
 
 
+class SiteServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """Stay quiet when a client hangs up: printing while Python exits would abort it."""
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
 @pytest.fixture
 def site():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    server = SiteServer(("127.0.0.1", 0), Site)
     server.requests = []
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}).start()
     port = server.server_port
