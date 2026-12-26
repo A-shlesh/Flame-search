@@ -751,8 +751,8 @@ def test_a_page_that_surely_answers_is_kept_when_it_opens_slowly():
     from engine.rank import order_candidates
     query = "explorer who gave his name to the Fern River birth date"
     sure = Hit("https://en.wikipedia.org/wiki/Ada_Fern", "Ada Fern")
-    text = "Fern River is a river in Dorn, named by an explorer. " * 4
-    other = Hit("https://en.wikipedia.org/wiki/Fern_River", "Fern River")
+    text = "Tom Oak (born 4 May 1801) was an explorer who gave his name to a river. The Fern River has a birth date. " * 9
+    other = Hit("https://en.wikipedia.org/wiki/Tom_Oak_(explorer)", "Tom Oak (explorer)")
     doc = Document(other.url, 200, other.title, None, (Slice("s-1", "section", other.title, (other.title,), text),))
     sources._keep(query, [sure])
     found = order_candidates([Candidate(other, doc), Candidate(sure, None, problem="timeout")], QueryContext(query))

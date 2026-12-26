@@ -1078,6 +1078,8 @@ def order_candidates(
             score += _article_score(hit.title, body, context.query, others)
         if hit.url in known:
             score += 8 if c.problem == "timeout" or _is_that_page(body, context.query) else -12
+            if c.problem == "timeout" and ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
+                score += 8  # the encyclopedia itself named this article, so its text can't be missed for long
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         if not c.doc:
             unread.add(hit.url)
