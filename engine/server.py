@@ -40,6 +40,7 @@ from .models import (
     Warning,
 )
 from .pdf import read_pdf
+from .you_search import with_backup
 
 log = logging.getLogger("engine")
 
@@ -200,7 +201,7 @@ def create_app(
             authenticator=authenticator,
             timeout_s=min(12.0, settings.time_budget_s * 2 / 3),
         )
-    provider = provider or search.make_provider(settings)
+    provider = provider or with_backup(search.make_provider(settings))
     # Extracted pages, each kept only as long as the fetcher keeps the page itself.
     pages: WeakKeyDictionary[FetchedPage, tuple[Document, tuple[Warning, ...]]] = (
         WeakKeyDictionary()
