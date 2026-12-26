@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from conftest import FakeProvider, Site
-from engine import server
+from engine import login, server
 from engine.fetch import Fetcher, _same_document
 from engine.login import make_authenticator
 from engine.models import EngineError, Hit
@@ -41,6 +41,18 @@ def forum(site, make_client, monkeypatch):
             handler.reply("<p>Late part</p>")
         elif path == "/loop":
             handler.reply('<p>Once</p><a rel="next" href="/loop">More</a>')
+        elif path == "/t/88":
+            handler.reply("<main><p>Page 1 of 2.</p><p>Early reply.</p></main>"
+                          '<aside><a href="/t/89?page=2">Page 2</a> <a href="/t/88?page=2">Page 2</a></aside>')
+        elif path == "/t/88?page=2":
+            handler.reply("<main><p>Page 2 of 2.</p><p>Late reply.</p></main>"
+                          '<a href="/t/88">Page 1</a> <a href="/t/88?page=3">Page 3</a>')
+        elif path == "/t/88?page=3":
+            handler.reply("<main><p>Last reply.</p></main>")
+        elif path.startswith("/guide/"):
+            handler.reply(f"<main><h1>Guide {path}</h1><p>One chapter.</p></main>"
+                          '<link rel="next" href="/guide/streams.html"><a href="/guide/streams.html">Next</a>'
+                          '<a href="/guide/ch02.html">Page 2</a> <a href="#page-2">Page 2</a>')
         elif path == "/private":
             handler.reply('<p>First</p><a rel="next" href="?page=2">More</a>')
         elif path == "/private?page=2":
@@ -129,11 +141,49 @@ def test_cross_origin_form_is_refused(forum, site):
     ("https://a.test/book/ch04-01.html", "https://a.test/book/ch04-02.html", False),
     ("https://a.test/docs/tasks.html", "https://a.test/docs/streams.html", False),
     ("https://a.test/article?id=7", "https://a.test/article?id=8", False),
+    ("https://a.test/t/4", "https://a.test/t/4?page=2", True),
+    ("https://a.test/t/4", "https://a.test/t/5?page=2", False),
+    ("https://a.test/docs/current/tutorial-sql.html",
+     "https://a.test/docs/current/tutorial-sql-intro.html", False),
+    ("https://a.test/3/tutorial/controlflow.html",
+     "https://a.test/3/tutorial/datastructures.html", False),
     ("https://a.test/thread/7", "https://a.test/thread/8", False),
     ("https://a.test/thread", "https://b.test/thread?page=2", False),
 ])
 def test_only_pages_of_the_same_document_are_joined(first, target, same):
     assert _same_document(first, target) is same
+
+
+def read(site, path, **options):
+    async def run():
+        fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", site.port)}), **options)
+        try:
+            return await fetcher.fetch(site.url + path)
+        finally:
+            await fetcher.aclose()
+
+    return asyncio.run(run())
+
+
+def test_plain_page_links_join_only_the_same_thread(site, forum):
+    text = read(site, "/t/88").text
+    assert text.index("Early reply") < text.index("Late reply") < text.index("Last reply")
+    later = read(site, "/t/88?page=2").text
+    assert "Late reply" in later and "Early reply" not in later and "Last reply" not in later
+
+
+@pytest.mark.parametrize("path", ["/guide/tasks.html", "/guide/ch01.html"])
+def test_a_documentation_chapter_stays_one_page(site, forum, path):
+    page = read(site, path)
+    assert page.text.count("One chapter.") == 1 and not page.truncated
+
+
+def test_a_login_that_hangs_is_given_up(site, forum, monkeypatch):
+    monkeypatch.setattr(login, "LOGIN_TIMEOUT_S", 0.3)
+    start = time.monotonic()
+    credentials = account("fern") | {"login_url": "/slow?page=2"}  # answers after 1.5 seconds
+    result = forum("/inspect", url=site.url + "/thread", query="x", account=credentials).json()
+    assert result["error"]["code"] == "internal" and time.monotonic() - start < 1.2
 
 
 def test_slow_later_page_keeps_the_first(site, make_client, forum):

@@ -177,11 +177,14 @@ class PageActivity:
 
 # --- browser lifecycle ---
 
+RETRY_S = 60.0  # how long a page that could not be rendered is left alone
+
 class Browser:
     def __init__(self):
         self.driver = self.browser = None
         self.lock = asyncio.Lock()
         self.sites = deque(maxlen=128)
+        self.failed = {}  # (page, had account) -> when rendering it failed
 
     def wants(self, page):
         if page.status != 200 or page.content_type not in ("text/html", "application/xhtml+xml"):
@@ -226,7 +229,10 @@ class Browser:
 
     async def render_page(self, source, client, cookie, jar, limit):
         html = embedded(source.text)
+        key = source.url, bool(cookie or jar)
         if not html:
+            if time.monotonic() - self.failed.get(key, -RETRY_S) < RETRY_S:
+                return replace(source, truncated=True)  # the next call would fail the same way
             try:
                 from playwright.async_api import Error
 
@@ -236,6 +242,9 @@ class Browser:
                 return replace(source, truncated=True)
             except (Error, TimeoutError, OSError) as exc:
                 log.debug("Render failed: %s", type(exc).__name__)
+                if len(self.failed) >= 128:
+                    self.failed.clear()
+                self.failed[key] = time.monotonic()
                 return replace(source, truncated=True)
             if html and _origin(source.url) not in self.sites:
                 self.sites.append(_origin(source.url))

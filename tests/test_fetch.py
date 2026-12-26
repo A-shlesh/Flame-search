@@ -1,8 +1,12 @@
 import asyncio
+import time
 
+import httpcore
 import pytest
 
-from engine.fetch import Fetcher, account_applies, is_public
+from conftest import Site
+from engine import fetch as fetch_module
+from engine.fetch import Fetcher, GuardedBackend, account_applies, is_public
 from engine.models import Account, EngineError
 
 
@@ -125,3 +129,141 @@ def test_cookie_goes_only_to_the_accounts_site(site):
 
 def test_account_values_are_not_in_repr():
     assert "hunter2" not in repr(Account("me", "hunter2", "", "s=hunter2"))
+
+
+# --- pages that are easy to miss ---
+
+
+@pytest.fixture
+def odd(site, monkeypatch):
+    """Extra pages: path -> (body, status, content type, headers)."""
+    original, pages = Site.do_GET, {}
+
+    def get(handler):
+        page = pages.get(handler.path)
+        if page is None:
+            return original(handler)
+        body, status, kind, headers = page
+        handler.reply(body, status, kind, **headers)
+
+    def add(path, body, status=200, kind="text/html", **headers):
+        pages[path] = body, status, kind, headers
+
+    monkeypatch.setattr(Site, "do_GET", get)
+    return add
+
+
+def test_a_page_that_only_forwards_is_followed(site, odd):
+    forward = '<meta http-equiv="refresh" content="0; url={}"><title>Moved</title>'
+    odd("/old", forward.format("/ferry.html"))
+    odd("/inside", forward.format("http://10.0.0.1/"))
+    odd("/itself", forward.format("/itself") + "<p>Live scores.</p>")
+    odd("/no-script", f"<p>Kept.</p><noscript>{forward.format('/ferry.html')}</noscript>")
+    assert "Harbour" in fetch(site, "/old").text
+    assert failure(site, "/inside") == "blocked"
+    assert "Live scores." in fetch(site, "/itself").text
+    assert "Kept." in fetch(site, "/no-script").text
+
+
+def test_a_redirect_that_needs_its_own_cookie(site, monkeypatch):
+    def get(handler):
+        if "seen=1" in handler.headers.get("Cookie", ""):
+            handler.reply("<p>Welcome in.</p>")
+        else:
+            handler.reply("", 302, Location=handler.path, Set_Cookie="seen=1; Path=/")
+
+    monkeypatch.setattr(Site, "do_GET", get)
+    assert "Welcome in." in fetch(site, "/article").text
+
+
+def test_pdfs_are_known_by_their_first_bytes(site, odd):
+    odd("/report", b"%PDF-1.7", kind="application/x-pdf")
+    odd("/photo", b"\x89PNG" + b"x" * 100, kind="image/png")
+    assert fetch(site, "/report").content_type == "application/pdf"
+    assert failure(site, "/photo") == "unsupported"
+
+
+def test_a_long_page_with_a_javascript_notice_is_complete(site, odd):
+    odd("/history", "<noscript>Please enable JavaScript.</noscript><p>" + "Bridge history. " * 200)
+    assert not fetch(site, "/history").truncated
+
+
+def test_browser_checks_are_reported_as_blocked(site, odd):
+    odd("/check", "<p></p>", 202, x_amzn_waf_action="challenge")
+    odd("/cookies", "<h1>Cookies must be enabled</h1><p>Reload this page.</p>", 203)
+    assert failure(site, "/check") == failure(site, "/cookies") == "blocked"
+
+
+def test_a_page_cut_off_by_the_site_is_kept(site, monkeypatch):
+    def get(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html")
+        handler.send_header("Content-Length", "5000")
+        handler.end_headers()
+        handler.wfile.write(b"<p>First half.</p>")
+        handler.close_connection = True
+
+    monkeypatch.setattr(Site, "do_GET", get)
+    page = fetch(site, "/half")
+    assert page.truncated and "First half." in page.text
+
+
+# --- one bad host ---
+
+
+def test_a_silent_site_is_given_up_early(site, monkeypatch):
+    monkeypatch.setattr(fetch_module, "ANSWER_TIMEOUT_S", 0.3)
+    start = time.monotonic()
+    assert failure(site, "/slow") == "internal" and time.monotonic() - start < 1.0
+
+
+def test_a_dead_address_leaves_time_for_the_next(monkeypatch):
+    tried = []
+
+    class Network:
+        async def connect_tcp(self, address, port, timeout, *_):
+            tried.append((address, timeout))
+            if len(tried) == 1:
+                raise httpcore.ConnectTimeout
+            return "connected"
+
+    async def run():
+        async def lookup(*_, **__):
+            return [(0, 0, 0, "", (ip, 443)) for ip in ("93.184.215.14", "93.184.215.15")]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        backend = GuardedBackend(frozenset())
+        backend._inner = Network()
+        return await backend.connect_tcp("a.test", 443, 4.0)
+
+    assert asyncio.run(run()) == "connected"
+    assert tried[0][1] < 2.1 and tried[1][1] > 3
+
+
+@pytest.mark.parametrize("address, blocked", [("93.184.215.14", False), ("10.0.0.1", True)])
+def test_a_lost_dns_packet_is_asked_again(monkeypatch, address, blocked):
+    asked = []
+
+    class Network:
+        async def connect_tcp(self, *_):
+            return "connected"
+
+    async def run():
+        async def lookup(*_, **__):
+            asked.append(1)
+            if len(asked) == 1:
+                await asyncio.sleep(5)
+            return [(0, 0, 0, "", (address, 443))]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        monkeypatch.setattr(fetch_module, "DNS_RETRY_S", 0.05)
+        backend = GuardedBackend(frozenset())
+        backend._inner = Network()
+        return await backend.connect_tcp("a.test", 443, 2.0)
+
+    if blocked:  # the second answer is checked like the first
+        with pytest.raises(fetch_module.BlockedAddress):
+            asyncio.run(run())
+    else:
+        assert asyncio.run(run()) == "connected"
+    assert len(asked) == 2
