@@ -295,30 +295,30 @@ class _Builder:
         self._page_title = page_title[:MAX_HEADING_CHARS]
         self._joiner = joiner
         self._blocks: list[_Block] = []
-        self._bare = False  # the last heading has no text of its own yet
+        self.bare = False  # the last heading has no text of its own yet
         self._loose: list[str] = []  # headings that never got any text
         self._loose_path: tuple[str, ...] = ()
         self._seen: Counter = Counter()
 
     def heading(self, level: int, text: str) -> None:
-        if self._bare and self.headings[-1][0] >= level:
+        if self.bare and self.headings[-1][0] >= level:
             self._keep_bare_heading()
         else:
             self.flush()
         self.headings = [item for item in self.headings if item[0] < level]
         self.headings.append((level, text[:MAX_HEADING_CHARS]))
-        self._bare = True
+        self.bare = True
 
     def block(self, block: _Block) -> None:
         self._blocks.append(block)
-        self._bare = False
+        self.bare = False
 
     def table(self, caption: str, lines: list[str], header: str) -> None:
         path = self._path()
         name = caption or (self.headings[-1][1] if self.headings else "")
         parts = _pack([piece for line in lines for piece in _chop(line)], "\n", header)
         self._add("table", (*path, caption) if caption else path, name, parts, self.minor)
-        self._bare = False
+        self.bare = False
 
     def flush(self) -> None:
         """End the current section."""
@@ -335,7 +335,7 @@ class _Builder:
 
     def close(self) -> None:
         """End the current section and forget its headings."""
-        if self._bare:
+        if self.bare:
             self._keep_bare_heading()
         self.flush()
         self.headings = []
@@ -349,7 +349,7 @@ class _Builder:
     def _keep_bare_heading(self) -> None:
         """A heading without text would vanish, so keep it as a line under its parent."""
         _, text = self.headings.pop()
-        self._bare = False
+        self.bare = False
         if self._loose and self._path() != self._loose_path:
             self.flush()
         self._loose_path = self._path()
@@ -452,7 +452,7 @@ class _HtmlReader:
         self._link_depth = 0
         self._language_link = False
         self._regions: list[str] = ["outside" if has_main else "main"]
-        self._saved: list[tuple[list, bool]] = []
+        self._saved: list[tuple[list, bool, bool]] = []
         self._holders: list[list] = []  # open list items, quotes and definitions: [tag, chars]
         builder.minor = has_main
 
@@ -510,12 +510,12 @@ class _HtmlReader:
         if region:
             self._end_block()
             self._regions.append("menu" if self._regions[-1] == "menu" else region)
-            self._saved.append((self.builder.headings, self.builder.minor))
+            self._saved.append((self.builder.headings, self.builder.minor, self.builder.bare))
             if region != "menu":
                 self.builder.flush()
                 self.builder.minor = region != "main"
             if region in ("footer", "aside"):
-                self.builder.headings = []
+                self.builder.headings, self.builder.bare = [], False
 
     def _leave(self, node, region: str | None) -> None:
         if node.tag in BLOCK:
@@ -525,11 +525,12 @@ class _HtmlReader:
         if region:
             self._end_block()
             self._regions.pop()
-            headings, minor = self._saved.pop()
+            headings, minor, bare = self._saved.pop()
             if region != "menu":
                 self.builder.close()
                 self.builder.minor = minor
-                self.builder.headings = [] if region == "main" else headings
+                if region != "main":  # a heading before a sidebar still gets the text after it
+                    self.builder.headings, self.builder.bare = headings, bare
         if node.tag in ("li", "blockquote", "dd"):
             self._holders.pop()
 
