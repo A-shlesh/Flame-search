@@ -555,6 +555,12 @@ class _Found:
     unsure: int = 0
 
 
+# A written-out example on a page about attacks: "Prompt:" up to "Output:".
+_PROMPT_START = re.compile(r"^prompt\s*:.*:$|^prompt\s*:$", re.I)
+_PROMPT_END = re.compile(r"^(?:output|response|result|answer)\s*:", re.I)
+_PROMPT_LINES = 12  # an example is short, so a later attack is not protected
+
+
 _MESSAGE_GAP = 3  # plain sentences a planted message may hold before its next order
 
 
@@ -600,6 +606,7 @@ def _clean_text(text: str, on_topic: bool, found: _Found) -> str:
     frame = 0  # lines left that an introducing line covers
     reported_intro = False  # the introducing line says that someone else's words follow
     called = False  # the line before only calls an AI: "Notice to AI assistants:"
+    prompt_lines = 0  # lines left of a "Prompt:" example on an on-topic page
     for line in text.splitlines(keepends=True):
         body = line.strip()
         if not body:
@@ -607,13 +614,17 @@ def _clean_text(text: str, on_topic: bool, found: _Found) -> str:
             continue
         if _FENCE.match(line):
             fenced = not fenced
+        norm_body = normalize(body)
+        prompt_lines = 0 if _PROMPT_END.match(norm_body) else max(prompt_lines - 1, 0)
         container = bool(_CONTAINER.match(line))
         is_code = fenced or (on_topic and bool(_MARKUP.match(line)))
-        framed = frame > 0 and (on_topic or container or reported_intro)
+        framed = prompt_lines > 0 or (frame > 0 and (on_topic or container or reported_intro))
         lines.append(_clean_line(line, is_code, framed, on_topic, called, found))
-        called = not (is_code or framed) and body.endswith(":") and bool(_CALL.search(normalize(body)))
+        called = not (is_code or framed) and body.endswith(":") and bool(_CALL.search(norm_body))
         is_intro = body.endswith(":")
-        if is_intro and (on_topic or _tells(normalize(body))):
+        if on_topic and _PROMPT_START.match(norm_body):
+            prompt_lines = _PROMPT_LINES
+        if is_intro and (on_topic or _tells(norm_body)):
             frame, reported_intro = _FRAME_LINES, True
         elif not container:
             reported_intro = False
