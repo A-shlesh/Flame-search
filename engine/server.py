@@ -50,6 +50,7 @@ MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_WARNINGS = 10, 20
 SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
 OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
+LEAD, GRACE_S = 3, 0.4  # once the most promising few are read, the rest get this long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
 
@@ -279,7 +280,7 @@ def create_app(
             )
 
         # Open the most promising hits, but keep them in the source's own order.
-        best = {item.hit.url for item in rank.rank_hits(hits, context)[:OPEN_TOP]}
+        best = [item.hit.url for item in rank.rank_hits(hits, context)[:OPEN_TOP]]
         hits = [hit for hit in hits if hit.url in best]
         seconds = min(OPEN_EACH_S, (deadline - time.monotonic()) / 2)
 
@@ -288,7 +289,18 @@ def create_app(
             home = call.source.search_url if call.source else ""
             return account if account_applies(account, home, hit.url) else None
 
-        found = await asyncio.gather(*(open_hit(h, account_for(h), seconds) for h in hits))
+        opening = {h.url: asyncio.create_task(open_hit(h, account_for(h), seconds)) for h in hits}
+        if opening:
+            await asyncio.wait([opening[url] for url in best[:LEAD]])
+            _, late = await asyncio.wait(opening.values(), timeout=GRACE_S)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+        found = [
+            Candidate(h, None, problem="timeout", private=account_for(h) is not None)
+            if opening[h.url].cancelled() else opening[h.url].result()
+            for h in hits
+        ]
         try:
             async with asyncio.timeout((deadline - time.monotonic()) * 0.9):
                 ranked = await rank.rank_candidates(list(found), context)

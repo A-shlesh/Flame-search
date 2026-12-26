@@ -139,7 +139,8 @@ def seen(monkeypatch):
     return got
 
 
-def test_find_opens_results_and_reports_problems(make_client, site, seen):
+def test_find_opens_results_and_reports_problems(make_client, site, seen, monkeypatch):
+    monkeypatch.setattr(server, "GRACE_S", 3)  # wait for every page, to see each problem
     paths = ["/ferry.html", "/status/403", "/status/404", "/to-private", "/pdf", "/slow", "/login.html"]
     call = make_client(FakeProvider([Hit(site.url + p, p) for p in paths]), timeout_s=0.5)
     fields = {"query": "ferry", "role": "sailor", "freshness": {"max_age_days": 9}}

@@ -242,3 +242,14 @@ def test_time_budget(make_client, site):
 
 def test_contract_name():
     assert CONTRACT == "agent-search/1"
+
+
+def test_find_does_not_wait_for_every_slow_page(make_client, site):
+    pages = {"/ferry.html": "Harbour ferry fares", "/plain": "Harbour ferry times", "/parts": "Ferry guide"}
+    hits = [Hit(site.url + path, title, title) for path, title in pages.items()]
+    provider = FakeProvider([*hits, Hit(site.url + "/slow", "Other")])
+    call = make_client(provider)
+    started = time.monotonic()
+    results = call("/find", **FIND).json()["results"]
+    assert results[0]["url"] == site.url + "/ferry.html"
+    assert time.monotonic() - started < 1.3  # /slow answers after 1.5 seconds
