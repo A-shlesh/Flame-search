@@ -57,9 +57,9 @@ def _page_warnings(doc: Document, injection_warnings: list[Warning]) -> list[War
     text = "\n".join(s.text for s in doc.slices)
 
     if doc.status in (404, 410):
-        warnings.append(Warning("not_found", f"The site answered HTTP {doc.status}."))
+        warnings.append(Warning("not_found", "The page was not found."))
     if doc.status == 401:
-        warnings.append(Warning("login_required", "The site answered HTTP 401."))
+        warnings.append(Warning("login_required", "The page asks for a login."))
     elif doc.has_password_field and len(text) < SHORT_PAGE_CHARS:
         warnings.append(Warning("login_required", "The page is mostly a login form."))
     elif LOGIN_WALL.search(text) or (
