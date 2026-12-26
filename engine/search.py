@@ -9,6 +9,7 @@ Providers get the query and age limit only; account details must never reach the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable
@@ -206,20 +207,29 @@ def role_topics(role: str | None) -> tuple[str, ...]:
     return (role.strip(),) if role and role.strip() else ()
 
 
-async def search_for_role(lookup, query: str, role: str | None) -> list[Hit]:
+async def search_for_role(lookup, query: str, role: str | None, timeout: float = 4.0) -> list[Hit]:
     """Run each variant through the caller's selected source and fuse its positions."""
-    import asyncio
+    async def timed(q: str):
+        try:
+            async with asyncio.timeout(timeout):
+                return await lookup(q)
+        except TimeoutError:
+            raise EngineError("internal", "Search timed out.") from None
 
     queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
-    lists = await asyncio.gather(*(lookup(q) for q in queries), return_exceptions=True)
+    lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
     hits = {}
     scores = {}
     for result in lists:
         if isinstance(result, Exception):
             continue
+        seen = set()
         for position, hit in enumerate(result, 1):
+            if hit.url in seen:
+                continue
+            seen.add(hit.url)
             hits.setdefault(hit.url, hit)
             scores[hit.url] = scores.get(hit.url, 0) + 1 / (60 + position)
-    if not hits and isinstance(lists[0], Exception):
+    if all(isinstance(result, Exception) for result in lists):
         raise lists[0]
     return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

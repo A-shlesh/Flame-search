@@ -160,3 +160,19 @@ def test_opened_evidence_and_role_change_first_result():
         assert ranked[0].hit == found[i].hit
     ranked = asyncio.run(rank_candidates(found[3:], QueryContext("latency")))
     assert ranked[0].hit == found[3].hit
+
+
+def test_role_search_preserves_completed_results_when_variant_times_out():
+    from engine.search import search_for_role
+
+    shared, other = Hit("u", "Shared"), Hit("v", "Other")
+
+    async def lookup(q):
+        if q.endswith("fees"):
+            await asyncio.sleep(5)
+        if q.endswith("pricing"):
+            return [shared]
+        return [other, other, shared]
+
+    hits = asyncio.run(search_for_role(lookup, "query", "finance", timeout=0.05))
+    assert hits == [shared, other]
