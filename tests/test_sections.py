@@ -376,6 +376,23 @@ def test_whose_key_comes_with_what_it_encrypts(reader):
     assert "Ship logs are encrypted at rest. You can give a key for those logs. This customer managed key" in first_of(page, "Pier launch review")
 
 
+def test_a_companys_results_table_beats_prose_about_it(reader):
+    top = "Fern Corp annual report 2024"
+    prose = [section(f"p{i}", "Risks", f"How much revenue we report in fiscal 2024 may differ from fiscal 2023. {LONG}", top) for i in range(4)]
+    results = table("SUMMARY RESULTS OF OPERATIONS", ["Revenue | $245 | $211", "Operating income | 109 | 88"], "(In millions) | 2024 | 2023", top)
+    parts = table("SEGMENT RESULTS OF OPERATIONS", ["Operating income |  | ", "Pumps | 49 | 37", "Valves | 40 | 34"], "(In millions) | 2024 | 2023", top)
+    best = lambda question: rerank.score_slices([*prose, results, parts], question, top)[0].item.title
+    assert best("How much more revenue did Fern report in fiscal 2024 than in fiscal 2023?") == results.title
+    assert best("Which Fern business segment earned the most operating income in fiscal 2024?") == parts.title
+
+
+def test_an_event_keeps_the_day_on_the_line_above(reader):
+    lines = "".join(f"<p>May {n} 2024</p><p>Brief number {n} of the harbour pilots was filed with the clerk.</p>" for n in range(10, 28))
+    page = site("Docket 24-1", f"<h1>Docket 24-1</h1>{lines}<p>Jun 28 2024</p><p>Judgment reversed by the court.</p><p>{LONG * 9}</p>")
+    opened = first_of(page, "judgment reversed by the court")
+    assert "Jun 28 2024" in opened
+
+
 # --- the model ---
 
 

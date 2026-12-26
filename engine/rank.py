@@ -274,7 +274,7 @@ def _translated(hit: Hit, body: str, query: str) -> bool:
 # --- what kind of answer is asked for ---
 
 CASE = re.compile(r"\b(?:v\.?|vs\.?|versus)\s", re.I)
-FILING = re.compile(r"\bannual report|\b10[- ]?k\b|\bFY ?\d{2,4}\b", re.I)
+FILING = re.compile(r"\bannual report|\b10[- ]?k\b|\bFY ?\d{2,4}\b|\bfiscal (?:year )?(?:19|20)\d{2}\b", re.I)
 TABLE = re.compile(
     r"\btable|\bstandings|\brankings?\b|\bcensus\b|\bmedals?\b|\bbalance sheets?|\bstatements? of\b"
     r"|\bby (?:state|province|country)\b", re.I

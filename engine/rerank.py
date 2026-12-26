@@ -24,6 +24,7 @@ import httpx
 
 from .extract import sentence_ends
 from .models import Slice
+from .registers import FIGURE
 from .rank import (
     FIGURES,
     MAIN_TABLE,
@@ -323,6 +324,23 @@ class Scored(NamedTuple):
     part: str  # the lines that fit the question best, or "" if they were not looked at
 
 
+REPORTED = 1.0  # for the table a company states its results in, over prose about them
+RESULTS = re.compile(
+    r"\b(?:income statements?|balance sheets?|statements? of (?:consolidated )?(?:income|operations|earnings|cash flows|financial position)"
+    r"|results of operations|(?:selected|summary) (?:\w+ )?(?:financial )?(?:data|results|information))\b", re.I)
+SEGMENT = re.compile(r"\bsegments?\b", re.I)
+
+
+def _states_result(item: Slice, query: str) -> bool:
+    """True for a main table of a company's report that has the asked row, of a segment only if asked."""
+    title = " ".join(item.path[-2:] + (item.title,))
+    return bool(
+        item.kind == "table" and FIGURE.search(query) and RESULTS.search(title)
+        and (SEGMENT.search(title) if SEGMENT.search(query) else  # its rows are the segments' names
+             not SEGMENT.search(title) and named_rows(item.text.split("\n")[1:], query))
+    )
+
+
 def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> list[Scored]:
     """Best match first: word match, matching table rows and the model's reading together."""
     deadline = time.monotonic() + SECONDS
@@ -381,6 +399,7 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
         if len(item.path) > 1 and len(item.path[-1].split()) > 1 and is_named(item.path[-1], asked):
             scores[i] += NAMED
         scores[i] -= EMPTY * _says_nothing_new(item, page_title)
+        scores[i] += REPORTED * _states_result(item, asked)
     order = sorted(order, key=lambda i: -scores[i])
     return [Scored(scores[i], slices[i], parts[i][1] if i in parts else "") for i in order]
 

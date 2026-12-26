@@ -254,6 +254,17 @@ def _cells(line: str) -> list[str]:
     return line.split(" | ")
 
 
+def _with_group(lines: list[str], chosen: set[int]) -> set[int]:
+    """The chosen rows, and what stands under one that is only a heading, such as "Operating income |  | "."""
+    empty = lambda n: not any(_cells(lines[n])[1:])
+    found = set(chosen)
+    for n in chosen:
+        if n and empty(n) and len(_cells(lines[n])) > 1:
+            below = next((m for m in range(n + 1, len(lines)) if empty(m)), len(lines))
+            found |= set(range(n + 1, min(below, n + 1 + MOST_ROWS)))
+    return found
+
+
 def _rows(lines: list[str], query: str) -> set[int]:
     """The column names, the rows the question names, and the group each row stands in."""
     top = {0}
@@ -281,7 +292,10 @@ def _rows(lines: list[str], query: str) -> set[int]:
             above -= 1
         if above > 0:
             chosen.add(above)
-    return chosen
+    return _with_group(lines, chosen)
+
+
+ONLY_DATE = re.compile(r"(?:[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4}|\d{4}-\d\d-\d\d):?")
 
 
 def _paragraphs(lines: list[str], query: str, part: str) -> set[int]:
@@ -300,6 +314,8 @@ def _paragraphs(lines: list[str], query: str, part: str) -> set[int]:
         first, last = min(first, following), max(last, following)
     if first > 0 and lines[first - 1].endswith(":"):
         first -= 1  # what introduces the first line
+    elif first > 0 and ONLY_DATE.fullmatch(lines[first - 1].strip()):
+        first -= 1  # the day it happened
     return set(range(first, last + 1))
 
 

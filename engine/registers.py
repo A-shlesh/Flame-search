@@ -56,7 +56,7 @@ class Registers:
         """Pages the query clearly means, best first, or none. Never raises."""
         self.warm()
         for asks, look_up in (
-            (FIGURE, self._filings), (CASE, self._opinions), (NOBEL, self._laureates), (IANA, self._registries),
+            (FIGURE, self._filings), (CASE, self._opinions), (COURT, self._opinions), (NOBEL, self._laureates), (IANA, self._registries),
             (PROPOSAL, self._proposals), (PROTOCOL, self._standards),
         ):
             if asks.search(query):
@@ -164,11 +164,15 @@ class Registers:
         )
         cases = [case for found in lists if isinstance(found, list) for case in found]
         sides = set(_words(CASE.search(query)[1] or "")) if CASE.search(query) else set()
+        if not (sides or docket):  # "the Fern petition"
+            sides = {w for name in re.findall(r"(?<!^)(?<![.?!] )\b[A-Z][\w-]+", query) for w in _words(name)} - COURT_WORDS
         fits = [c for c in cases if (docket and c[0] == docket[1]) or (sides and sides <= set(_words(c[1])))]
         if len({c[0] for c in fits}) != 1:
             return []
         number, name, link = fits[0]
+        steps = [Hit(f"https://www.supremecourt.gov/docket/docketfiles/html/public/{number}.html", f"{name}, No. {number}, docket")]
         return [
+            *(steps if STEPS.search(query) else []),
             Hit(f"https://www.law.cornell.edu/supremecourt/text/{number}", f"{name}, No. {number}"),
             Hit(urljoin("https://www.supremecourt.gov/", link), f"{name}, No. {number}"),
         ]
@@ -299,6 +303,14 @@ def _annual_exhibit(index: str) -> str | None:
 
 CASE = re.compile(
     r"([A-Z][\w.'’-]*,? v\.? (?:[A-Z][\w.'’-]*))|\bSupreme Court\b.*\b\d{2}-\d{1,4}\b|\b(?:No\.|docket)\s*\d{2}-\d{1,4}\b"
+)
+COURT = re.compile(r"\bsupreme court\b|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bjustice [A-Z]", re.I)
+STEPS = re.compile(  # what the court's list of steps in a case tells, and the opinion doesn't
+    r"\bdocket(?:ed)?\b(?! (?:no\b|number))|\bpetition\b|\bjudgment issued\b|\bissued? (?:the|its) judgment\b|\bappeals court\b|\blower court\b"
+    r"|\btook (?:no )?part\b|\bargued\b", re.I)
+COURT_WORDS = frozenset(
+    "supreme court justice chief united states us u.s january february march april may june july august september october "
+    "november december".split()
 )
 
 

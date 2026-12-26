@@ -120,7 +120,8 @@ ENCYCLOPEDIC = re.compile(
 )
 NOT_ENCYCLOPEDIC = re.compile(
     r"\bv\. |\b10-?K\b|\bannual report\b|\bRFC\b|\bPEP\b|\brelease|\bversion\b|\bAPI\b|\bdocumentation\b"
-    r"|\bopening hours\b|\bpric(?:e|ing)\b|\bhow long (?:does|do|can|will)\b", re.I
+    r"|\bopening hours\b|\bpric(?:e|ing)\b|\bhow long (?:does|do|can|will)\b"
+    r"|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bdissent|\bappeals court\b|\bfiscal\b|\bapportionment\b", re.I
 )
 STOP = frozenset(
     "a an and are as at be by do does for from has have how i in is it its of on or that the this to was were "
@@ -335,11 +336,13 @@ class Encyclopedia:
 
 def _titles(query: str) -> list[str]:
     """Names to look for as titles. "Fern Tower Paris" is also tried without its last word."""
-    found = [name for name in names(query) if " " in name][:2]
+    found = [name for name in names(query) if " " in name and not re.fullmatch(r"\d{4} \w+", name)][:2]  # "2020 Census": whose?
     found += [name.rsplit(" ", 1)[0] for name in found if name.count(" ") > 1]
     if made := re.search(r"\b(?:invent\w*|discover\w*)(?: of)? (?:the |an? )?([a-z]{4,})\b", query):
         found.append(made[1].capitalize())  # "who invented the telephone"
-    return found[:4] or [name for name in names(query) if len(name) > 3][:1]
+    if found or len(query.split()) > 8:  # a long question that names one word is seldom about that word alone
+        return found[:4]
+    return [name for name in names(query) if len(name) > 3 and not re.match(r"\d", name)][:1]
 
 
 def _describes(query: str) -> bool:
