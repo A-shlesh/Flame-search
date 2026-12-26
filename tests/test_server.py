@@ -74,7 +74,7 @@ def test_account_never_reaches_the_web_provider(make_client, site):
     account = dict(username="u-1", password="p-1", login_url="", cookie="c=1")
     call = make_client(provider)
     call("/find", query="q", role="r", freshness={"max_age_days": 7}, account=account)
-    assert provider.calls == [("q", 20, 7)]
+    assert sorted(provider.calls) == [("q", 20, 7), ("q r", 20, 7)]
     call("/find", **FIND, account=account, source={"search_url": site.url + "/results.html"})
     assert {cookie for _, _, cookie in site.requests} == {"c=1"}
 

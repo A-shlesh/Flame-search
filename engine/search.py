@@ -9,6 +9,7 @@ Providers get the query and age limit only; account details must never reach the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable
@@ -187,3 +188,69 @@ def _clean(hits: list[Hit], base_url: str) -> list[Hit]:
         if len(found) >= MAX_HITS:
             break
     return list(found.values())
+
+
+# --- role searches ---
+
+ROLE_TOPICS = (
+    ({"finance", "financial", "accountant", "procurement"}, ("cost pricing", "billing fees")),
+    ({"engineer", "engineering", "developer"}, ("API limits", "implementation integration")),
+    ({"security", "auditor", "cybersecurity"}, ("security isolation permissions", "patching vulnerabilities")),
+)
+
+
+def role_topics(role: str | None) -> tuple[str, ...]:
+    words = set(re.findall(r"\w+", (role or "").lower()))
+    for names, topics in ROLE_TOPICS:
+        if words & names:
+            return topics
+    meaningful = [w for w in re.findall(r"\w+", (role or "").strip())
+                  if w.lower() not in {"a", "an", "the", "of", "and", "for", "in", "to", "as"}]
+    return (" ".join(meaningful),) if meaningful else ()
+
+
+def _result_key(url: str) -> str:
+    parts = urlsplit(url)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = []
+    for name, value in params:
+        lower = name.lower()
+        if lower in {"refer", "ref", "gclid", "fbclid", "_sp"} or lower.startswith("utm_"):
+            continue
+        # Some static PDF links carry an empty random cache-buster before the page fragment.
+        if (parts.path.lower().endswith(".pdf") and not value and len(name) >= 10
+                and name.isalnum() and any(c.isdigit() for c in name)):
+            continue
+        kept.append((name, value))
+    query = urlencode(kept) if kept != params else parts.query
+    return parts._replace(query=query, fragment="").geturl()
+
+
+async def search_for_role(lookup, query: str, role: str | None, timeout: float = 4.0) -> list[Hit]:
+    """Run each variant through the caller's selected source and fuse its positions."""
+    async def timed(q: str):
+        try:
+            async with asyncio.timeout(timeout):
+                return await lookup(q)
+        except TimeoutError:
+            raise EngineError("internal", "Search timed out.") from None
+
+    queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
+    lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
+    hits = {}
+    scores = {}
+    for result in lists:
+        if isinstance(result, Exception):
+            continue
+        seen = set()
+        for position, hit in enumerate(result, 1):
+            key = _result_key(hit.url)
+            if key not in hits or hit.url == key:
+                hits[key] = hit
+            if key in seen:
+                continue
+            seen.add(key)
+            scores[key] = scores.get(key, 0) + 1 / (60 + position)
+    if all(isinstance(result, Exception) for result in lists):
+        raise lists[0]
+    return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

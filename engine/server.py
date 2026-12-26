@@ -280,14 +280,16 @@ def create_app(
         age = call.freshness.max_age_days if call.freshness else None
         account = call.login() if call.source else None  # only ever for the site it came with
         context = QueryContext(call.query, call.role, age, private=account is not None)
-        if not call.query.strip():
-            hits = []
-        elif call.source:
-            hits = await search.site_search(
-                fetcher, call.source.search_url, call.query, account
+        async def lookup(query: str) -> list[Hit]:
+            if call.source:
+                return await search.site_search(fetcher, call.source.search_url, query, account)
+            return await provider.search(query, 20, age)
+
+        hits = []
+        if call.query.strip():
+            hits = await search.search_for_role(
+                lookup, call.query, call.role, min(4.0, settings.time_budget_s / 2)
             )
-        else:
-            hits = await provider.search(call.query, 20, age)
 
         # Open the most promising hits, but keep them in the source's own order.
         best = {item.hit.url for item in rank.rank_hits(hits, context)[:OPEN_TOP]}

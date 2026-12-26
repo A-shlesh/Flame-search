@@ -142,3 +142,148 @@ def test_table_that_does_not_match_gets_no_lift():
     assert table_score(table, "total assets 2021") == 0
     prose = Slice("b", "section", "Assets", ("Report", "Assets"), "Total assets grew in 2021.")
     assert rank_slices([table, prose], "total assets 2021")[0] is prose
+def test_opened_evidence_and_role_change_first_result():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+
+    texts = ["Cost pricing and billing fees", "API limits and implementation integration",
+             "Isolation permissions and patching vulnerabilities", "We measured 40 ms latency."]
+    texts += ["Top 10 latency tips"] * 3
+    found = []
+    for i, text in enumerate(texts):
+        hit = Hit(f"https://source{i}.test/", "Guide")
+        doc = Document(hit.url, 200, "Guide", None, (Slice("a", "section", "", (), text),))
+        found.append(Candidate(hit, doc))
+    for i, role in enumerate(["finance", "engineering", "security"]):
+        ranked = asyncio.run(rank_candidates(found, QueryContext("guide", role)))
+        assert ranked[0].hit == found[i].hit
+    ranked = asyncio.run(rank_candidates(found[3:], QueryContext("latency")))
+    assert ranked[0].hit == found[3].hit
+
+
+def test_role_search_preserves_completed_results_when_variant_times_out():
+    from engine.search import search_for_role
+
+    shared, other = Hit("u", "Shared"), Hit("v", "Other")
+
+    async def lookup(q):
+        if q.endswith("fees"):
+            await asyncio.sleep(5)
+        if q.endswith("pricing"):
+            return [shared]
+        return [other, other, shared]
+
+    hits = asyncio.run(search_for_role(lookup, "query", "finance", timeout=0.05))
+    assert hits == [shared, other]
+
+
+@pytest.mark.parametrize("role", ["finance", "engineering", "security"])
+def test_original_beats_blog_with_role_keywords(role):
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    from engine.search import role_topics
+
+    topic = " ".join(role_topics(role))
+    official = Hit("https://docs.pine.test/plans", "Pine runtime plans")
+    blog = Hit("https://example.test/list", "Pine runtime plans " + topic)
+    ctx = QueryContext("Pine runtime plans", role)
+    assert rank_hits([blog, official], ctx)[0].hit == official
+    pages = [Candidate(h, None, problem="timeout") for h in (blog, official)]
+    top = asyncio.run(rank_candidates(pages, ctx))[0]
+    assert top.hit == official and "slow to open" in top.why.lower()
+
+
+@pytest.mark.parametrize("query,title,wrong", [
+    ("Larch 2024 annual report", "Larch 2024 annual report", "Larch 2023 annual report"),
+    ("Elm v. Reed opinion", "Elm v. Reed", "Elm v. Green"),
+])
+def test_exact_primary_document_survives_timeout(query, title, wrong):
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    wanted = Hit("https://records.gov/a", title, "A discussion of top 10 and affiliate links.")
+    other = Hit("https://records.gov/b", wrong)
+    doc = Document(other.url, 200, wrong, None, (Slice("s", "section", "", (), wanted.snippet),))
+    found = [Candidate(other, doc), Candidate(wanted, None, problem="timeout")]
+    result = asyncio.run(rank_candidates(found, QueryContext(query)))
+    assert result[0].hit == wanted and all(r.trust > 0.3 for r in result)
+
+
+def test_role_explanation_uses_evidence_and_skips_filler():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+    hit = Hit("https://pine.test", "Guide", "Cooking times for beans.")
+    result, = asyncio.run(rank_candidates([Candidate(hit, None)], QueryContext("beans", "a fan of cooking")))
+    assert hit.snippet in result.why and "Covers a" not in result.why
+
+
+def test_tracking_variants_share_one_vote_but_page_parameters_stay():
+    from engine.search import search_for_role
+    async def lookup(q):
+        return [Hit("https://pine.test/?p=1" + suffix, "Guide") for suffix in
+                ("&refer=friend", "&ref=other", "&utm_source=mail", "")] + [Hit("https://pine.test/?p=2", "Next")]
+    hits = asyncio.run(search_for_role(lookup, "guide", None))
+    assert len(hits) == 2 and hits[-1].url.endswith("p=2")
+
+
+def test_filing_date_alone_cannot_outweigh_matching_issuer():
+    query = QueryContext("Juniper 2021 annual report")
+    wrong = Hit("https://records.gov/filings/20211231", "Maple annual report")
+    right = Hit("https://records.gov/a", "Juniper annual report", "Fiscal year ended 2021-07-17.")
+    assert rank_hits([wrong, right], query)[0].hit == right
+
+
+def test_case_with_versus_requires_both_parties():
+    query = QueryContext("Wren versus Finch opinion")
+    wrong = Hit("https://court.gov/a", "Wren versus Heron opinion")
+    right = Hit("https://court.gov/b", "Wren v. Finch")
+    assert rank_hits([wrong, right], query)[0].hit == right
+
+
+def test_publisher_page_beats_community_discussion_on_its_domain():
+    ctx = QueryContext("Sorrel compute pricing", "finance")
+    forum = Hit("https://forum.sorrel.test/a", "Sorrel compute pricing billing fees")
+    official = Hit("https://www.sorrel.test/pricing", "Sorrel pricing")
+    assert rank_hits([forum, official], ctx)[0].hit == official
+
+
+def test_pdf_page_fragments_and_tracking_share_a_result():
+    from engine.search import search_for_role
+
+    async def lookup(query):
+        base = "https://court.test/decision.pdf"
+        return [Hit(base + suffix, "Decision") for suffix in
+                ("?_sp=abc#page=1", "?x8s3c6t9z1=#page=9", "?edition=corrected")]
+
+    assert len(asyncio.run(search_for_role(lookup, "decision", None))) == 2
+
+
+def test_filler_words_do_not_trigger_extra_searches():
+    from engine.search import role_topics
+
+    assert role_topics("a of the") == ()
+    assert role_topics("a teacher of music") == ("teacher music",)
+
+
+def test_opinion_beats_official_pages_that_only_cite_it():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+
+    def opened(url, title, text):
+        doc = Document(url, 200, title, None, (Slice("a", "section", "", (), text),) if text else ())
+        return Candidate(Hit(url, title, "Harlow v. Venn, 12 F.4th 34 (9th Cir. 2021)"), doc)
+
+    brief = opened("https://www.court.gov/brief.pdf", "Brief for the respondent", "See Harlow v. Venn.")
+    opinion = opened("https://cases.test/harlow", "Harlow v. Venn (2021)", "The judgment is affirmed.")
+    ranked = asyncio.run(rank_candidates([brief, opinion], QueryContext("Harlow v. Venn 12 F.4th 34")))
+    assert ranked[0].hit == opinion.hit
+
+
+def test_page_without_readable_text_comes_after_readable_ones():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+
+    empty = Candidate(Hit("https://a.test/", "Longest river"), Document("https://a.test/", 200, "", None, ()))
+    slice_ = Slice("a", "section", "", (), "The river is 900 km long.")
+    full = Candidate(Hit("https://b.test/", "Rivers"), Document("https://b.test/", 200, "", None, (slice_,)))
+    ranked = asyncio.run(rank_candidates([empty, full], QueryContext("longest river")))
+    assert ranked[0].hit == full.hit
