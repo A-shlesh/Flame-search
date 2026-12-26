@@ -19,6 +19,7 @@
     <a href="#verify" data-icon="shield">Verify claim</a>
     <a href="#watch" data-icon="pulse">Page watch <b id="count">0</b></a>
     <a href="#copycat" data-icon="copy">Copycat check</a>
+    <a href="#timeline" data-icon="clock">Time machine</a>
   </nav>
   <div class="foot"><small>Local workspace</small><div data-icon="terminal">agent-search/1</div></div>
 </aside>
@@ -51,6 +52,7 @@
         <a href="#verify" class="panel"><div class="art"></div><strong>Verify claim</strong><p>Check a statement against a source.</p></a>
         <a href="#watch" class="panel"><div class="art"></div><strong>Page watch</strong><p>Compare a page with a saved copy.</p></a>
         <a href="#copycat" class="panel"><div class="art"></div><strong>Copycat check</strong><p>Group sources with shared wording.</p></a>
+        <a href="#timeline" class="panel"><strong>Time machine</strong><p>Find the rule that applied on a date.</p></a>
       </div>
     </div>
   </section>
@@ -74,6 +76,16 @@
     <form>
       <textarea required rows="5" aria-label="Public URLs" aria-describedby="instructions" placeholder="https://…"></textarea>
       <button class="primary">Compare pages</button>
+    </form>
+  </section>
+  <section id="timeline" class="view panel tool" hidden>
+    <small>Source tools / 05</small><h1>Time machine</h1>
+    <p>Find the rule that applied on a date using a public page.</p>
+    <form>
+      <input required type="url" placeholder="https://…" aria-label="Page URL">
+      <input required type="date" aria-label="Date">
+      <input placeholder="Which rule? (optional)" aria-label="Question">
+      <button class="primary">Check date</button>
     </form>
   </section>
   <div id="status" role="status"></div>
