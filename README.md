@@ -58,6 +58,21 @@ MODE=check ENGINE_CMD=".venv/bin/python -m engine --port 8787" \
 
 `models.py` and `config.py` are shared: tell the others before changing them.
 
+## Plugging in your part
+
+The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist for `ai.ask_json`,
+`rank.rank_candidates` and `safety.clean`: replace the body, keep the signature.
+
+- **Extras:** put a file with a `router` (FastAPI `APIRouter`) in `engine/`. It is picked up at
+  start. To read a page, use `doc, warnings = await request.app.state.load(url, account)`.
+- **Browser and login:** `engine/browser.py` needs `make_renderer()` and `engine/login.py` needs
+  `make_authenticator()`. Each takes no arguments and returns the hook described in `fetch.py`.
+  If it has an `aclose()`, that is called at shutdown.
+- **Ranking:** `/find` opens the best 12 hits, 5 seconds each. `rank_candidates` is cancelled when
+  time runs short, or skipped if it fails, and `rank_hits` is used instead.
+- A file that fails to load is named in the log and skipped.
+- **Settings:** `Settings.load()` gives `gemini_api_key`, `gemini_models` and `elevenlabs_api_key`.
+
 ## Rules the code relies on
 
 - Slice IDs come from the page only, never the query, so `/open` works after a restart.
