@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -9,7 +10,7 @@ from engine import rerank
 from engine.extract import extract
 from engine.models import EngineError, FetchedPage, Hit, Slice
 from engine.search import search_for_role
-from engine.sections import tidy
+from engine.sections import outline, tidy, whole_tables
 
 LONG = "The harbour office keeps a record of every crossing and its weather. " * 12
 
@@ -121,6 +122,98 @@ def test_matching_table_row_stays_first(reader):
                   f" | May 31, 2021\n{rows}\nTotal assets | 377")
     prose = section("p", "Assets", "Our total assets grew in 2021, as we bought ports.", "Report")
     assert rerank.order_slices([prose, sheet], "total assets May 31, 2021")[0] is sheet
+
+
+# --- only what matters ---
+
+
+def asked(item, question, *others):
+    """What is opened first for a question, on a page with this slice."""
+    ranked = rerank.score_slices([item, *others], question)
+    return outline(ranked, question)[0]
+
+
+def table(name, rows, header="Country | Gold | Silver", top="Games"):
+    return Slice("t-0123456789", "table", name, (top, name), "\n".join((header, *rows)))
+
+
+COUNTRIES = [f"{i} | Land{chr(65 + i)} (LN{i}) | {i} | {i + 5}" for i in range(25)]
+SHEET = [
+    "Current assets: |  | ", "Cash | 1 | 2", "Inventories | 30 | 40", "Total current assets | 50 | 60",
+    "Goodwill | 7 | 8", "Total assets | 70 | 80", "Current liabilities: |  | ", *(f"Loan {i} | {i} | {i}" for i in range(30)),
+]
+
+
+def test_only_the_rows_asked_for_with_their_columns_and_group(reader):
+    medals = table("Medal table", COUNTRIES, "Rank | Country | Gold | Silver")
+    found = asked(medals, "medal table silver for LandC and LandF").text
+    assert found == "\n".join(("Rank | Country | Gold | Silver", COUNTRIES[2], COUNTRIES[5]))
+    sheet = table("Balance Sheets", SHEET, "(In millions) | May 31, 2021 | May 31, 2020")
+    found = asked(sheet, "balance sheets inventories total current assets May 31, 2021").text
+    assert found.split("\n") == [sheet.text.split("\n")[0], SHEET[0], SHEET[2], SHEET[3]]
+
+
+def test_the_table_asked_for_comes_before_tables_with_a_similar_name(reader):
+    medals = table("2004 Games medal table", COUNTRIES, "Rank | Country | Gold | Silver")
+    changes = table("List of changes by country", ["LandC | +1 | -1", "LandF | 0 | +1"])
+    changes = replace(changes, slice_id="t-9999999999")
+    assert asked(changes, "2004 Games overall medal table LandC LandF silver", medals).title == medals.title
+
+
+def test_split_table_is_searched_as_one():
+    header = "Name | Number"
+    parts = [
+        Slice("t-0123456789" + (f"-{n + 1}" if n else ""), "table", f"Codes: {n}", ("Codes",),
+              "\n".join((header, *(f"CODE-{n}{i}X | {n}{i}" for i in range(9)))))
+        for n in range(4)
+    ]
+    whole, = whole_tables(parts)
+    found = asked(whole, "numbers of CODE-12X and CODE-35X")
+    assert found.text == f"{header}\nCODE-12X | 12\nCODE-35X | 35"
+    assert found.slice_id == "t-0123456789~0.12.33"
+
+
+def test_long_section_is_cut_to_whole_paragraphs_on_a_long_page(reader):
+    lines = [f"The office keeps record {i} of every crossing and its weather all year." for i in range(18)]
+    lines[11] = "A lapsed mooring licence can be renewed within 45 days."
+    long = section("s", "Records", "\n".join(lines), top="Port")
+    rest = [section(f"r{i}", f"Part {i}", LONG * 4, top="Port") for i in range(12)]
+    found = asked(long, "renew a lapsed mooring licence", *rest)
+    assert lines[11] in found.text.split("\n") and len(found.text) < 800
+    assert set(found.text.split("\n")) <= set(lines)
+
+
+RELEASES = [
+    "Tool 4.0.0 | 2026-02-01", "Tool 3.6.0-rc1 | 2025-02-20", "Tool 3.5.2 | 2025-02-10",
+    "Tool 3.5.0 | 2025-01-05", "Tool 3.4.9 | 2024-12-30", "Tool 3.4.0 | 2024-06-01",
+    *(f"Tool 2.{i}.0 | 2020-01-0{i}" for i in range(9, 0, -1)),
+]
+
+
+def test_newest_releases_come_newest_first():
+    question = "newest Tool 3.x series initial release as of March 1 2025"
+    listing = table("Releases", RELEASES, "Version | Release date")
+    found = asked(listing, question)
+    assert found.text.split("\n") == ["Version | Release date", RELEASES[3], RELEASES[5]]
+    notes = [
+        section(line, line.replace(" | ", " (released ") + ")", "Notes on what is new.", top="News")
+        for line in RELEASES
+    ]
+    ranked = rerank.score_slices(notes, question)
+    assert [item.slice_id for item in outline(ranked, question)[:2]] == [RELEASES[3], RELEASES[5]]
+    assert outline(ranked, f"previous to {question}")[0].slice_id == RELEASES[5]
+
+
+def test_a_summary_and_a_dissent_come_after_the_opinion(reader):
+    top = "Doe v. Port"
+    case = [
+        section("syllabus", "Syllabus", "Held: a pilot must have a licence to steer the vessel.", top),
+        section("start", "Opinion", "Justice Roe delivered the opinion of the Court.", top),
+        section("ruling", "II", "We hold that no pilot may steer the vessel without a licence.", top),
+        section("dissent", "Roe, dissenting", "A pilot may steer the vessel without a licence.", top),
+    ]
+    question = "Doe v. Port majority opinion pilot steer vessel licence holding"
+    assert rerank.order_slices(case, question)[0].slice_id == "ruling"
 
 
 # --- the model ---

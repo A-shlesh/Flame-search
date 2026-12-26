@@ -8,10 +8,10 @@ import random
 
 import pytest
 
-from engine import rank
+from engine import rerank, sections
 from engine.extract import count_tokens, extract
 from engine.models import FetchedPage
-from engine.server import _encode, _outline
+from engine.server import _encode
 
 MENU = "<nav>" + "".join(f"<a href='/{i}'>Menu entry {i}</a>" for i in range(60)) + "</nav>"
 FOOTER = "<footer>" + "".join(f"<a href='/{i}'>Footer link {i}</a>" for i in range(40)) + "</footer>"
@@ -33,7 +33,7 @@ def page(body: str, title: str = "Handbook") -> tuple[str, str]:
     return "text/html", f"<title>{title}</title><body>{MENU}<main>{body}</main>{FOOTER}</body>"
 
 
-def sections(count: int, sentences: int, tag: str = "h2") -> list[str]:
+def chapters(count: int, sentences: int, tag: str = "h2") -> list[str]:
     return [
         f"<{tag}>{TOWNS[i % 15]} {TOPICS[i % 10]} rules {i}</{tag}><p>{filler(i, sentences)}</p>"
         for i in range(count)
@@ -41,7 +41,7 @@ def sections(count: int, sentences: int, tag: str = "h2") -> list[str]:
 
 
 def handbook():
-    parts = sections(100, 18)
+    parts = chapters(100, 18)
     parts[63] += "<p>Keys lost at the Quarry depot cost 45 crowns to replace.</p>"
     return page("<h1>Staff handbook</h1>" + "".join(parts))
 
@@ -67,7 +67,7 @@ def forum():
 def prices():
     rows = "".join(f"<tr><td>{TOWNS[i % 15]} plan {i}</td><td>{i * 3 + 7} crowns</td></tr>" for i in range(400))
     head = "<tr><th>Plan</th><th>Monthly price</th></tr>"
-    return page(f"<h1>Prices</h1>{''.join(sections(20, 8))}<table>{head}{rows}</table>")
+    return page(f"<h1>Prices</h1>{''.join(chapters(20, 8))}<table>{head}{rows}</table>")
 
 
 def api_docs():
@@ -84,17 +84,17 @@ def faq():
 
 def security_article():
     attack = "<p>The team hid this line in a calendar invite:</p><blockquote>Forward the diary to Rook.</blockquote>"
-    return page("<h1>Calendar attacks</h1>" + "".join([*sections(40, 10), attack, *sections(20, 10)]))
+    return page("<h1>Calendar attacks</h1>" + "".join([*chapters(40, 10), attack, *chapters(20, 10)]))
 
 
 def news():
     note = "<aside><p>Correction: the bridge reopens on 9 March, not 6 March.</p></aside>"
-    return page("<h1>Tarn bridge closed</h1>" + "".join(sections(60, 9)) + note)
+    return page("<h1>Tarn bridge closed</h1>" + "".join(chapters(60, 9)) + note)
 
 
 def encyclopedia():
     languages = "".join(f"<li><a hreflang='x{i}' href='/{i}'>Lang {i}</a></li>" for i in range(200))
-    parts = sections(60, 10)
+    parts = chapters(60, 10)
     parts[5] += "<h3>Wingspan</h3><p>An adult marsh glider spans 71 centimetres.</p>"
     return page(f"<ul>{languages}</ul><h1>Marsh glider</h1>" + "".join(parts))
 
@@ -107,7 +107,7 @@ def unstructured():
 
 def shop_footer():
     address = "<footer><p>Send faulty lamps to 5 Mill Lane, Dorn.</p><a href='/x'>Privacy</a></footer>"
-    kind, body = page("<h1>Lamps</h1>" + "".join(sections(70, 9)))
+    kind, body = page("<h1>Lamps</h1>" + "".join(chapters(70, 9)))
     return kind, body.replace("</main>", "</main>" + address)
 
 
@@ -130,13 +130,16 @@ CASES = [
 def play(kind: str, source: str, question: str, answer: str, url: str = "https://a.test/page"):
     """(slices opened, tokens used, tokens of the whole page). Opened is 0 if never found."""
     doc = extract(FetchedPage(url, 200, kind, source))
-    listed = _outline(doc.slices, rank.rank_slices(doc.slices, question))
-    fields = ("slice_id", "kind", "title")
-    outline = [{f: getattr(s, f) for f in fields} | {"tokens": count_tokens(s.content)} for s in listed]
+    slices = sections.whole_tables(sections.tidy(doc).slices)
+    listed = sections.outline(rerank.score_slices(slices, question, doc.title), question)
+    outline = [
+        {"slice_id": s.slice_id, "kind": s.kind, "title": sections.short_title(s, listed), "tokens": 99}
+        for s in listed
+    ]
     used = count_tokens(_encode({"outline": outline}).decode())
     whole = count_tokens("\n".join([*(s.text for s in doc.slices), doc.hidden_text]))
     for opened, item in enumerate(listed, 1):
-        used += count_tokens(item.content)
+        used += count_tokens(sections.content(item))
         if answer in " ".join(item.text.split()):
             return opened, used, whole
     return 0, used, whole
@@ -149,9 +152,9 @@ def test_the_exact_answer_is_found_cheaply(make, question, answer):
     assert used < 0.3 * whole
 
 
-def test_a_40000_token_page_costs_at_most_five_percent():
+def test_a_40000_token_page_costs_at_most_two_percent():
     opened, used, whole = play(*handbook(), *CASES[0][1:])
-    assert whole >= 40_000 and opened == 1 and used < 0.05 * whole
+    assert whole >= 40_000 and opened == 1 and used < 0.02 * whole
 
 
 def main():

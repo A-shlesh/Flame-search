@@ -18,12 +18,20 @@ import unicodedata
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 
 from .extract import sentence_ends
 from .models import Slice
-from .rank import STOPWORDS, slice_scores, table_score, tokenize
+from .rank import (
+    STOPWORDS,
+    answer_score,
+    line_scores,
+    named_rows,
+    slice_scores,
+    tokenize,
+)
 
 log = logging.getLogger("engine")
 
@@ -43,6 +51,7 @@ FILES = {  # name here -> (name there, SHA-256)
     ),
 }
 BEST = 30  # how many slices the model reads
+PARTS, LONGER = 3, 12  # it reads up to PARTS parts of the LONGER best slices, one of the rest
 BATCH = 6
 SECONDS = 0.4
 QUERY_TOKENS, TOTAL_TOKENS = 32, 96
@@ -163,22 +172,35 @@ def model() -> _Model | None:
 # --- what the model reads of a slice ---
 
 
-def passage(item: Slice, query: str) -> str:
-    """The slice's title and the lines that share most words with the question."""
-    asked = set(tokenize(query)) - STOPWORDS
-    lines = [part for line in item.text.splitlines() for part in _pieces(line)]
-    shared = [len(asked & set(tokenize(line))) for line in lines]
-    first = last = max(range(len(lines)), key=lambda i: (shared[i], -i), default=0)
-    size = sum(map(len, lines[first : first + 1]))
-    while size < PASSAGE_CHARS and (first > 0 or last + 1 < len(lines)):
-        grow_down = last + 1 < len(lines) and (first == 0 or shared[last + 1] >= shared[first - 1])
-        first, last = (first, last + 1) if grow_down else (first - 1, last)
-        size += len(lines[last if grow_down else first])
+def passages(item: Slice, query: str) -> list[str]:
+    """The parts of a slice that share most with the question, best first."""
+    if item.kind == "table" and (rows := named_rows(item.text.split("\n"), query)):
+        lines = item.text.split("\n")
+        return ["\n".join((item.title, lines[0], *(lines[n] for n in rows if n)))]
+    lines = [part for line in item.text.splitlines() for part in pieces(line)]
+    shared = line_scores(lines, query)
     title = item.path[-1] if len(item.path) > 1 else ""
-    return "\n".join(filter(None, (title, *lines[first : last + 1])))
+    found: list[str] = []
+    read: set[int] = set()
+    for best in sorted(range(len(lines)), key=lambda i: -shared[i]):
+        if best in read:
+            continue
+        first = last = best
+        size = len(lines[best])
+        while size < PASSAGE_CHARS and (first > 0 or last + 1 < len(lines)):
+            grow_down = last + 1 < len(lines) and (
+                first == 0 or shared[last + 1] >= shared[first - 1]
+            )
+            first, last = (first, last + 1) if grow_down else (first - 1, last)
+            size += len(lines[last if grow_down else first])
+        read.update(range(first, last + 1))
+        found.append("\n".join(filter(None, (title, *lines[first : last + 1]))))
+        if len(found) == PARTS or item.kind != "section":
+            break
+    return found or [title]
 
 
-def _pieces(line: str) -> list[str]:
+def pieces(line: str) -> list[str]:
     if len(line) <= PASSAGE_CHARS:
         return [line]
     ends = [0, *sentence_ends(line), len(line)]
@@ -196,49 +218,101 @@ LINK_LISTS = re.compile(
     r"|related (?:links|articles|pages|posts))\W*(?:\[edit\])?$",
     re.I,
 )
+COURT_WORDS = re.compile(r"majority|opinions?|holdings?|rules?|rulings?", re.I)
+ASIDES = re.compile(r"\brejected (?:ideas?|alternatives?|proposals?)\b", re.I)
 NEW_WORDS = 5
+# Taken off the score of side content, of text around a court's opinion, and of empty words.
+MINOR, SUMMARY, EMPTY = 0.3, 0.6, 9.0
 
 
-def _says_nothing_new(item: Slice) -> bool:
+def _says_nothing_new(item: Slice, page_title: str = "") -> bool:
     """True if a slice only repeats its headings or a citation, or lists links."""
     if item.kind != "section":
         return False
     if any(LINK_LISTS.match(heading) for heading in item.path[1:]):
         return True
-    known = set(tokenize(" ".join(item.path))) | STOPWORDS
+    known = set(tokenize(" ".join((page_title, *item.path)))) | STOPWORDS
     new = [word for word in tokenize(CITATION.sub(" ", item.text)) if word not in known]
     return len(new) < NEW_WORDS and not any(word.isdigit() for word in new)
 
 
-def _narrow(query: str, page_title: str) -> str:
+def narrow(query: str, page_title: str) -> str:
     """The question without its citation and the page's own name, which fit every slice."""
     title = set(tokenize(page_title)) - STOPWORDS
     words = re.sub(CITATION, " ", query).split()
+    if re.search(r"\bv\.? ", query):  # words about the ruling that it doesn't use itself
+        words = [word for word in words if not COURT_WORDS.fullmatch(word)]
     left = [word for word in words if not title & set(tokenize(word))]
     asked = set(tokenize(" ".join(left))) - STOPWORDS
     return " ".join(left) if len(asked) > 2 else query
 
 
+DELIVERED = re.compile(r"\bdelivered the (?:unanimous )?opinion\b", re.I)
+OPINION = re.compile(r"\bopinion of the court\b", re.I)
+SEPARATE = re.compile(r"\b(?:dissenting|concurring|dissents?|concurrence)\b", re.I)
+
+
+def _outside_opinion(slices: Sequence[Slice], query: str) -> list[bool]:
+    """For a question about a court's opinion: which slices are a summary or a dissent.
+
+    Ideas a proposal rejected stand outside too.
+    """
+    outside = [any(ASIDES.search(step) for step in item.path) for item in slices]
+    if not re.search(r"\bopinion\b", query, re.I):
+        return outside
+    texts = [f"{item.path[1:]} {item.text}" for item in slices]
+    starts = [i for i, text in enumerate(texts) if DELIVERED.search(text)]
+    starts = starts or [i for i, text in enumerate(texts) if OPINION.search(text)]
+    apart = False
+    for i, item in enumerate(slices):
+        first_line = item.text.split("\n", 1)[0]
+        apart = apart or bool(starts and i > starts[0] and len(first_line) < 100 and SEPARATE.search(first_line))
+        named = any(SEPARATE.search(step) for step in item.path[1:])
+        outside[i] = apart or named or bool(starts) and i < starts[0]
+    return outside
+
+
 def order_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
+    return [found.item for found in score_slices(slices, query)]
+
+
+class Scored(NamedTuple):
+    score: float
+    item: Slice
+    part: str  # the lines that fit the question best, or "" if they were not looked at
+
+
+def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> list[Scored]:
     """Best match first: word match, matching table rows and the model's reading together."""
     deadline = time.monotonic() + SECONDS
-    query = _narrow(query, slices[0].path[0] if slices and slices[0].path else "")
-    scores = slice_scores(slices, query)
+    asked, query = query, narrow(query, slices[0].path[0] if slices and slices[0].path else "")
+    scores = slice_scores(slices, query, asked)
     order = sorted(range(len(slices)), key=lambda i: -scores[i])
     best = order[:BEST]
+    found = {i: passages(slices[i], query) for i in best}
+    read = [(i, found[i][0]) for i in best]
+    read += [(i, text) for i in best[:LONGER] for text in found[i][1:]]
     readings: list[float] = []
     if len(best) > 1 and query.strip() and (reader := model()):
         try:
-            readings = reader.score(query, [passage(slices[i], query) for i in best], deadline)
+            readings = reader.score(query, [text for _, text in read], deadline)
         except Exception as exc:
             log.error("Reranking failed: %s", type(exc).__name__)
-    for i, reading in zip(best, readings):
-        likely = 1 / (1 + math.exp(-reading / 3))
-        if slices[i].kind == "table":  # a row that was asked for counts even if it reads badly
-            likely = max(likely, min(1.0, table_score(slices[i], query)))
-        scores[i] += likely
-    empty = [_says_nothing_new(item) for item in slices]
-    return [slices[i] for i in sorted(order, key=lambda i: (empty[i], -scores[i]))]
+    parts: dict[int, tuple[float, str]] = {}  # the best part of each slice and its worth
+    for number, (i, text) in enumerate(read):
+        worth = answer_score(text, asked)
+        if number < len(readings):
+            worth += 1 / (1 + math.exp(-readings[number] / 3))
+        if i not in parts or worth > parts[i][0]:
+            parts[i] = worth, text
+    for i, (worth, _) in parts.items():
+        scores[i] += worth
+    outside = _outside_opinion(slices, asked)
+    for i, item in enumerate(slices):
+        scores[i] -= MINOR * item.minor + SUMMARY * outside[i]
+        scores[i] -= EMPTY * _says_nothing_new(item, page_title)
+    order = sorted(order, key=lambda i: -scores[i])
+    return [Scored(scores[i], slices[i], parts[i][1] if i in parts else "") for i in order]
 
 
 # --- getting the model ---

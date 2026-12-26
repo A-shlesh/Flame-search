@@ -403,3 +403,16 @@ def test_a_huge_text_file_is_cut_and_says_so():
     line = "The harbour office keeps a record of every crossing.\n\n"
     doc = extract(FetchedPage("https://site.test/a.txt", 200, "text/plain", line * 60_000))
     assert doc.truncated and sum(len(item.text) for item in doc.slices) <= 2_000_000
+
+
+def test_text_stays_above_the_table_it_introduces():
+    table = "<table><tr><th>Day</th><th>Fare</th></tr><tr><td>Sunday</td><td>4</td></tr></table>"
+    doc = html(f"<h1>Fares</h1><p>From May.</p>{table}<p>In pounds.</p>")
+    assert [item.text for item in doc.slices] == ["From May.", "Day | Fare\nSunday | 4", "In pounds."]
+
+
+def test_table_in_markdown_is_a_table():
+    source = "# Limits\n\nPer plan:\n| Limit | Free | Paid |\n| --- | --- | --- |\n| Memory | 1 MB | 8 MB |\n"
+    doc = extract(FetchedPage("https://a.test/x.md", 200, "text/markdown", source))
+    assert [item.kind for item in doc.slices] == ["section", "table"]
+    assert doc.slices[1].text == "Limit | Free | Paid\nMemory | 1 MB | 8 MB"
