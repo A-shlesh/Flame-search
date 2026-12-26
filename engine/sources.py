@@ -396,6 +396,15 @@ def is_own_site(url: str, query: str) -> bool:
     return False
 
 
+def _dates_event(hit: Hit, query: str) -> int:
+    """How many of the asked words, such as "dedication", a result's text puts next to a year."""
+    subject = {word.lower() for name in names(query) for word in name.split()}
+    stems = {w[:6] for w in re.findall(r"[a-z]{5,}", query.lower())} - {w[:6] for w in subject} - {"histor", "nation", "missio", "offici"}
+    text = hit.snippet.lower()
+    year = r"\b(?:1[5-9]|20)\d\d\b"
+    return sum(bool(re.search(rf"{stem}.{{0,120}}{year}|{year}.{{0,160}}{stem}", text, re.S)) for stem in stems)
+
+
 def _is_from(url: str, publishers: set[str]) -> bool:
     labels = (urlsplit(url).hostname or "").split(".")
     return len(labels) > 1 and labels[-1] in ("gov", "org", "int", "mil") and labels[-2] in publishers
@@ -702,11 +711,15 @@ class WithSources:
                 await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S + MORE_S * _describes(query))
             articles, sure = free.result() if free.done() else ([], False)
             if sure:
+                if BIRTH.search(query) and (prize := await self._registers.prize_page(sure[0].url)):
+                    return _keep(query, [*sure[:1], prize])
                 publishers = named_publishers(query)
                 asks = "?" in query and any(" " in name for name in names(query))  # a short lookup stays free and quick
                 if publishers or asks and ENCYCLOPEDIA_HOST in sure[0].url:
                     found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
                     own = [hit for hit in found if _is_from(hit.url, publishers) or asks and is_own_site(hit.url, query)]
+                    if re.search(r"\b(?:year|when|date)\b", query, re.I):
+                        own.sort(key=lambda hit: -_dates_event(hit, query))  # the page that says it, not just the first
                     return _keep(query, [*sure, *own[:1]])
                 return _keep(query, sure) and articles
             found, failure = await web

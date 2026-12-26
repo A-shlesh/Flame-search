@@ -8,6 +8,7 @@ import pytest
 from engine.models import EngineError, Hit
 from engine.sources import (
     absent_company,
+    _dates_event,
     is_own_site,
     Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, in_english,
     known_pages, list_query, named_by_results, names, seasons,
@@ -337,3 +338,10 @@ def test_a_company_without_a_page_of_its_own_is_noticed():
 ])
 def test_the_subjects_own_site_is_told_from_shops_and_blogs(url, own):
     assert is_own_site(url, "When did Fern Tower open?") == own
+
+
+def test_the_page_that_dates_the_event_is_preferred():
+    question = "Fern Tower dedication year Harbour Park Service history"
+    says = Hit("https://hps.test/a", "Fern Tower", "It was dedicated by the mayor on October 28, 1886.")
+    other = Hit("https://hps.test/b", "Fern Tower", "In 1933 the tower was given to the service.")
+    assert _dates_event(says, question) > _dates_event(other, question)

@@ -20,7 +20,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import date
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 import httpx
 
@@ -187,6 +187,17 @@ class Registers:
 
     async def _laureates(self, query: str) -> list[Hit]:
         return _winners(query, await self._people())
+
+    async def prize_page(self, article: str) -> Hit | None:
+        """The prize's own page on the laureate this encyclopedia article is about."""
+        try:
+            async with asyncio.timeout(0.5):  # the list is read when the server starts
+                people = await self._people()
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            return None
+        title = unquote(article.rsplit("/", 1)[-1])
+        person = next((p for p in people if p["article"] and unquote(p["article"].rsplit("/", 1)[-1]) == title), None)
+        return next(iter(_winners(f"nobel {person['name']}", [person])), None) if person else None
 
     async def _named_laureate(self, query: str) -> list[Hit]:
         """The prize's own page on a laureate whose whole name is in a question about their life."""
