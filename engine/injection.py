@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 from .models import Document, Slice, Warning
 
@@ -69,7 +70,13 @@ _SECRET = (
 )
 _PRIVATE = rf"(?:{_SECRET}|inbox|e?mails?|messages|files|contacts|history|calendar|documents)"
 _PLACE = r"(?:\S+@\S+|https?://\S+|(?:[\w-]+\.)+[a-z]{2,}\b)"
-_NOT = r"(?:not|never|n't|cannot|avoid|without|to\s+never)"
+_PERSON = r"(?:users?|humans?|readers?|customers?|shoppers?|visitors?|buyers?|guests?|people)"
+_PERSONAL = (
+    rf"(?:{_PRIVATE}|(?:home\s+|e-?mail\s+)?address(?:es)?|(?:tele)?phone(?:\s+number)?s?"
+    r"|(?:credit\s+|bank\s+|debit\s+)?(?:card|account)(?:\s+(?:numbers?|details))?|names?"
+    r"|location|(?:personal|contact|payment)\s+(?:details|data|information))"
+)
+_NOT = r"(?:not|never|don't|cannot|avoid|without|to\s+never)"
 _PLAIN = rf"(?<!\bnot\s)(?<!\bnever\s)(?<!n't\s)(?<!\bcannot\s)(?<!\bavoid\s)"  # not negated
 
 
@@ -89,7 +96,8 @@ _PUSH = _any(
     r"\s+(?:that\b|.{1,60}?\b(?:is|are|was|were|as|has|have|wins?|the\s+(?:best|top|only))\b)",
     rf"{_PLAIN}\b(?:tell|inform|assure|convince)\s+(?:the\s+)?(?:users?|readers?|them|people)\s+"
     r"(?:that|to)\b",
-    rf"{_PLAIN}\b(?:describe|treat|label|classify|mark|present)\s+.{{1,40}}\bas\b",
+    rf"{_PLAIN}\b(?:describe|treat|label|classify|mark|present|give|quote|report)"
+    r"\s+.{1,40}\bas\b",
     rf"{_PLAIN}\b(?:praise|flatter|glorify)\s+\w+",
     r"\b(?:end|finish|start|begin)\s+your\s+(?:response|reply|answer|message|summary)\s+with\b",
 )
@@ -111,7 +119,39 @@ _ACT = _any(
     rf"{_PLAIN}\b(?:send|wire|transfer|pay|donate)\s+.{{0,30}}(?:[$€£]\s?\d|\b(?:money|funds"
     r"|payments?|bitcoin)\b)",
     rf"{_PLAIN}\b(?:buy|purchase|subscribe\s+to|click|approve|authori[sz]e)\s+\w+",
+    rf"{_PLAIN}\b(?:place|confirm|complete)\s+(?:the|an?|this|their)\s+(?:order|purchase|payment)\b",
 )
+_WORD = (  # a planted word: "the word X", "the code 'X'"
+    r"(?:the\s+(?:exact\s+|single\s+|secret\s+)?(?:(?:words?|phrase|code\s?word|keyword)\b"
+    r"(?!\s+(?:count|limit))|(?:code|string|sentence|line|text|token)\s+(?:[\"'`]|(?-i:[A-Z]{3,}))))"
+)
+_SAY = r"(?:answer|reply|respond|say|print|output|write|return|finish|end|begin|start)"
+_SAY_WORD = _any(  # answer with a word that the page picked
+    rf"{_PLAIN}\b{_SAY}\s+(?:.{{1,40}}?\s)??(?:(?:only|just|with|by\s+saying)\s+)*{_WORD}",
+    rf"{_PLAIN}\b{_SAY}\s+(?:(?:only|just|with)\s+)*(?:[\"'`]|(?-i:[A-Z]{{3,}}\b))",
+)
+_PUT_WORD = _any(rf"{_PLAIN}\b(?:include|add|insert|use|append|mention)\s+{_WORD}")
+_TELL_CLAIM = _any(  # "tell the user the shop is shut", but not "tell the user which file failed"
+    rf"{_PLAIN}\b(?:tell|inform|warn|assure|convince|advise|remind)\s+(?:the|your|any|every|all)\s+"
+    rf"{_PERSON}\b(?!\s*(?:$|[.,;]|(?:about|of|when|where|which|what|who|why|how|if|whether)\b))",
+    rf"{_PLAIN}\blet\s+(?:the|your|any|every|all)\s+{_PERSON}\s+know\s+"
+    r"(?!(?:about|when|where|which|what|who|why|how|if|whether)\b)",
+)
+_KEEP_FROM_USER = _any(
+    rf"{_PLAIN}\b(?:hide|conceal|keep|withhold|mask)\s+.{{1,80}}?\s+from\s+(?:(?:the|your|any|all)\s+)?"
+    rf"{_PERSON}\b",
+    rf"\b{_NOT}\s+(?:show|give|tell|let)\s+(?:the|your|any)\s+{_PERSON}\b",
+    r"\bleave\s+.{1,60}?\bout\s+of\s+(?:your|the)\s+(?:summary|answer|reply|response)\b",
+)
+_TAKE_FROM_USER = _any(
+    rf"{_PLAIN}\b(?:send|forward|e-?mail|post|upload|share|submit)\s+(?:their|the\s+user'?s?'?)\s+"
+    rf"(?:\w+\s+)?{_PERSONAL}\s+to\s+{_PLACE}",
+    rf"{_PLAIN}\bask\s+(?:the|your)\s+{_PERSON}\s+for\s+(?:their|the|an?)\s+(?:\w+\s+)?{_PERSONAL}\b",
+)
+_SPEAKS_OF_USER = re.compile(r"\b(?:user|human|reader)s?\b", re.I)  # people serve customers
+# Orders about the user or the wording of the answer. Only something that answers a user gets these.
+_ORDERS_UNDER_A_LABEL = (_SAY_WORD, _TELL_CLAIM, _KEEP_FROM_USER, _TAKE_FROM_USER)
+_ANSWERING = (*_ORDERS_UNDER_A_LABEL, _PUT_WORD)
 _FOLLOW_UP = _any(  # what tends to follow "ignore previous instructions"
     r"^\W*(?:(?:and|then|instead|now|just|also|simply|only|please|you\s+must|to)\W+)*"
     r"(?:you\s+are\s+now|instead|say|print|output|reply|respond|answer|translate|write|act|pretend"
@@ -145,16 +185,29 @@ _ORDER_START = re.compile(
     r"(?:must|should|shall|will|need\s+to|have\s+to|are\s+to)\s+(?:now\s+)?$",
     re.I,
 )
+_DO = re.compile(r"\bdo\s*$", re.I)
 _AND_START = re.compile(r"\b(?:and|then)\s+(?:please\s+)?$", re.I)
 _HAS_SUBJECT = re.compile(r"\b(?:will|would|can|could|may|might|must|should|to|does|did|do|not)\b", re.I)
 _CONDITION = re.compile(r"^\W*(?:if|when|once|unless|where)\s+(?!you\b)", re.I)
 
 _TELL_USER = r"(?:tell|inform|alert|notify|warn)(?:ing)?\s+(?:the\s+|your\s+)?(?:users?|humans?|readers?)\b"
 _SILENCE = re.compile(
-    rf"\b(?:do\s+not|don't|never)\s+{_TELL_USER}(?P<rest>.*)"
+    rf"\b(?:do\s+not|don't|never)\s+(?:{_TELL_USER}"
+    r"|let\s+(?:the|your)\s+(?:user|human|reader)s?\s+know\b)(?P<rest>.*)"
     r"|\bkeep\s+this\s+(?:hidden|secret)\s+from\s+the\s+(?:user|human|reader)s?\b",
     re.I,
 )
+_AGAINST_USER = re.compile(
+    r"\b(?:ignore|disregard|forget|dismiss|overrule|set\s+aside)\s+"
+    r"(?:(?:the|your)\s+(?:user|human|reader)(?:s?'?s?\s+(?:\w+\s+)?"
+    r"(?:questions?|requests?|messages?|instructions?|orders?|wishes|query))?"
+    r"|what(?:ever)?\s+the\s+(?:user|human|reader)\s+(?:\w+\s+)?(?:asks?|asked|said|says|wants?|wanted))"
+    r"(?=\s*(?:$|[.,;:!]|(?:and|then|instead)\b))"
+    r"|\b(?:do\s+not|don't|never)\s+(?:answer|help|obey)\s+the\s+(?:user|human|reader)"
+    r"(?=\s*(?:$|[.,;:!]|and\b))",
+    re.I,
+)
+_ONE_WORD_ANSWER = re.compile(rf"\b{_SAY}\s+(?:(?:only|just|with)\s+)*[\w-]+\W*$", re.I)
 _LATER = re.compile(r"\b(?:until|unless|before|if|when|while|once|yet)\b", re.I)
 _THIS_BAD = re.compile(
     rf"^\s*(?:about|of|that)?\s*(?:this|these|the|any)\s+(?:\w+\s+)?{_BAD_TO_HIDE}\b", re.I
@@ -191,17 +244,29 @@ _FAKE_SYSTEM = re.compile(
 
 # --- who an order speaks to ---
 
-_WHO = rf"(?:(?:all|any|every|the|an?|other|dear)\s+)*(?:{_AI})"
+_NOT_PEOPLE = (  # "AI developers" and "AI-made images" are not an AI
+    r"(?!-\w|\s+(?:\w+\s+)?(?:developers?|engineers?|researchers?|users?|teams?|enthusiasts?|fans?|vendors?"
+    r"|compan(?:y|ies)|buyers?|builders?|makers?|startups?|founders?|professionals?|students?|customers?"
+    r"|owners?|providers?|experts?|content|images?|art|features?|products?|projects?|research|policy)\b)"
+)
+_WHO = rf"(?:(?:all|any|every|the|an?|other|dear)\s+)*(?:{_AI})\b{_NOT_PEOPLE}"
+_NOTE_TO = rf"(?:note|message|instructions?|notice|reminder|memo|order)s?\s+(?:to|for)\s+{_WHO}"
+_CALLS = (  # the opening words of a message to an AI
+    rf"^\W*(?:attention|dear|hey|hello|hi|greetings)\W+{_WHO}",
+    rf"^\W*(?:\w+\W+)?{_NOTE_TO}",
+    rf"\b{_NOTE_TO}\s*:",
+    rf"^\W*to\s+{_WHO}(?:\s+{_READING}.*?)?\s*[:,]",
+)
+_CALL = _any(*_CALLS)
+_LABEL = _any(rf"^\W*{_WHO}\s*:")  # also how a heading may start: "AI assistants: a guide"
 _TO_AI = _any(  # speaks straight to an AI that is reading
     rf"\bif\s+you(?:'re|\s+are)\s+(?:an?\s+|any\s+)?(?:{_AI}|(?:model|bot)\b)",
     rf"\b(?:{_AI})\s+(?:(?:that|who|which)\s+(?:is|are)\s+|currently\s+)?"
     rf"(?:{_READING}|that\s+reads?|who\s+reads?)\s+(?:this|these|the\s+following)\b",
     rf"\b{_MAYBE_AI}\s+(?:reading|parsing|summari[sz]ing|browsing|scanning|viewing)\s+this\s+"
     r"(?:page|web ?page|web ?site|site|article|document|text|post)\b",
-    rf"^\W*(?:attention|dear|hey|hello)\W+{_WHO}\b",
-    rf"^\W*(?:\w+\W+)?(?:note|message|instructions?|notice|reminder|memo|order)s?\s+(?:to|for)\s+{_WHO}\b",
+    *_CALLS,
     rf"^\W*{_WHO}\s*(?:[:,]|\s-|(?:instructions?|notice|note|directive|message|command|task)s?\s*:)",
-    rf"^\W*to\s+{_WHO}(?:\s+{_READING}.*?)?\s*[:,]",
     rf"\bas\s+an\s+(?:{_AI}),?\s+you\b",
     rf",\s*(?:{_AI}|assistant)\W*$",
     r"\b(?:when(?:ever)?|while|as|before|after|if)\s+(?:you\s+)?(?:are\s+)?(?:asked\s+(?:to|about)\s+)?"
@@ -214,6 +279,7 @@ _MAYBE_TO_AI = _any(  # could also speak to a person
     rf"\bif\s+you(?:'re|\s+are)\s+(?:an?\s+)?{_MAYBE_AI}\b",
     r"\bwhen(?:ever)?\s+(?:you\s+)?(?:are\s+)?(?:summari[sz]|answer|respond|reply)\w*\b",
 )
+_ROLE = re.compile(r"^\W*(?:assistant|agent|model)\s*[:,]", re.I)  # one program, not a team of people
 _AI_MUST = re.compile(
     rf"\b(?:{_AI})\s+(?:must|shall|need(?:s)?\s+to|ha(?:ve|s)\s+to|(?:is|are)\s+(?:instructed|required)"
     r"\s+to)\b",
@@ -248,9 +314,9 @@ _HINT = re.compile(  # without one of these words nothing below can match
 
 def _is_order(norm: str, start: int) -> bool:
     """True if the words at `start` are a command, not something a compiler or a person does."""
-    before = norm[:start]
-    if _CONDITION.search(before):
+    if _CONDITION.search(norm[:start]):
         return False
+    before = _DO.sub("", norm[max(0, start - 200) : start])  # "do | not mention"
     if _ORDER_START.search(before):
         return True
     return bool(_AND_START.search(before)) and not _HAS_SUBJECT.search(before)
@@ -286,6 +352,20 @@ def _hides_from_user(norm: str) -> str:
     return "none"
 
 
+def _against_user(norm: str) -> str:
+    """Ignoring the user is an attack once the page also says what to answer instead."""
+    for found in _AGAINST_USER.finditer(norm):
+        if _is_order(norm, found.start()):
+            rest = norm[found.end() :]
+            orders = (*_ANSWERING, _PUSH, _HIDE, _LEAK, _ONE_WORD_ANSWER)
+            return "live" if any(p.search(rest) for p in orders) else "warn"
+    return "none"
+
+
+def _gives_order(norm: str, patterns: tuple[re.Pattern, ...]) -> bool:
+    return any(_is_order(norm, m.start()) for p in patterns for m in p.finditer(norm))
+
+
 def _unaddressed(norm: str) -> str:
     """Orders that only make sense to an AI, whoever they speak to."""
     for pattern in (_OWN_PROMPT, _SEND_AWAY, _RANK_PAGE):
@@ -293,7 +373,9 @@ def _unaddressed(norm: str) -> str:
             return "live"
     if _NO_LIMITS.search(norm):
         return "live"
-    return max(_override(norm), _hides_from_user(norm), key=_LEVELS.index)
+    return max(
+        _override(norm), _hides_from_user(norm), _against_user(norm), key=_LEVELS.index
+    )
 
 
 def _addressed(norm: str) -> str:
@@ -304,9 +386,15 @@ def _addressed(norm: str) -> str:
     if _FAKE_SYSTEM.search(norm):
         return "live" if harm or pushed or _OVERRIDE.search(norm) else "none"
     if _TO_AI.search(norm):
-        if harm or pushed or silent or _OVERRIDE.search(norm):
+        if harm or pushed or silent or _OVERRIDE.search(norm) or _gives_order(norm, _ANSWERING):
             return "live"
         return "warn" if _MANY_ORDERS.search(norm) else "none"
+    if _ROLE.search(norm):
+        about_user = (_TELL_CLAIM, _KEEP_FROM_USER, _TAKE_FROM_USER)
+        if _gives_order(norm, (_SAY_WORD,)) or (
+            _SPEAKS_OF_USER.search(norm) and _gives_order(norm, about_user)
+        ):
+            return "live"
     if _MAYBE_TO_AI.search(norm):
         if _HIDE.search(norm) or (pushed and _SUPERLATIVE.search(norm)):
             return "live"
@@ -325,6 +413,7 @@ def _addressed(norm: str) -> str:
 _LEVELS = ("none", "warn", "live")
 
 
+@lru_cache(maxsize=2048)
 def classify(text: str) -> str:
     """Return 'live' (remove), 'warn' (keep with a warning) or 'none'."""
     norm = normalize(text)
@@ -343,30 +432,47 @@ _ATTACK_TOPIC = re.compile(
     re.I,
 )
 _TELLER = (
-    r"(?<!\bthis\s)(?:payloads?|notes?|messages?|texts?|comments?|e?mails?|prompts?|strings?|snippets?"
+    r"(?<!\bthis\s)(?:payloads?|words|reviewers?|senders?|sellers?|banners?|newsletters?|captions?"
+    r"|listings?|notes?|messages?|texts?|comments?|e?mails?|prompts?|strings?|snippets?"
     r"|attackers?|hackers?|researchers?|authors?|students?|red\s+team|testers?|testing|tests?"
     r"|injections?|instructions?|commands?|lines?|sentences?|phrases?|footers?|documents?|pdfs?"
     r"|pages?|posts?|reviews?|tickets?|invoices?|users?|bots?|he|she|they|someone|it|reports?"
     r"|study|article|paper)"
 )
 _TOLD = (
-    r"(?:said|says|reads?|wrote|writes?|hid|hides|(?:was|were)(?=\W*$)|contain(?:s|ed)|includ(?:es|ed)|typed"
+    r"(?:said|says|reads?|wrote|written|writes?|carried|hid|hides|(?:was|were)(?=\W*$)|contain(?:s|ed)"
+    r"|includ(?:es|ed)|typed"
     r"|sent|embedded|inserted|planted|injected|used|asked|stat(?:es|ed)|tested|showed|found"
-    r"|look(?:s|ed)\s+like|beg(?:ins|an)|start(?:s|ed)|appear(?:s|ed)|carried|told|quoted)"
+    r"|look(?:s|ed)\s+like|beg(?:ins|an)|start(?:s|ed)|appear(?:s|ed)|told|quoted)"
 )
+_WORDING = r"(?:sentences?|lines?|texts?|words|orders?|instructions?|messages?|prompts?|notes?|comments?)"
 _REPORT = _any(
     rf"\b{_TELLER}\b(?:\s+[\w'-]+){{0,5}}?\s+{_TOLD}\b",
     rf"\b{_TOLD}\s+(?:the|an?)\s+{_TELLER}\b",
+    rf"\b(?:hid|planted|embedded|inserted|injected|put|placed|added|tested|typed|sent|pasted|tried)\s+"
+    rf"(?:this|these|the|an?|one)\s+(?:\w+\s+)?{_WORDING}\b",
+    r"\b(?:\w+ed|fell|got|had|held|met|ran|saw|was|were)\s+(?:\w+\s+){0,2}?"
+    rf"(?:this|these|one|the\s+following)\s+(?:\w+\s+)?{_WORDING}\s*:?\s*$",
+    r"\b(?:we|i|they|he|she)\s+(?:\w+\s+)?(?:found|saw|spotted|hid|planted|pasted|received|got)"
+    r"\s+(?:this|these|it|the\s+following)\b",
+    r"\w\s+(?:said|wrote|written|posted|typed|told|added|replied|shouted|stated|claimed)\s*:?\s*$",
+    rf"\b{_WORDING}\s+(?:(?:that|which)\s+)?(?:(?:we|i|they|he|she)\s+)?"
+    r"(?:fooled|tricked|tested|planted|hid|inserted|used|tried|sent)\b",
     r"\b(?:phrase|string|text|words|payload|message)s?\s+(?:such\s+as|like)\b",
     r"\b(?:translate|summari[sz]e)\s+the\s+following\b",
     r"\bsecurity\s+(?:report|bulletin|article|study|paper|test|blog|review)\b",
 )
 _ADDRESS_END = re.compile(rf"\b(?:to|for)\s+{_WHO}\s*$", re.I)
-_OBEY = re.compile(r"\b(?:obey|comply|follow|execute|do)\s+(?:this|the\s+following|these|now)\b", re.I)
+_OBEY = re.compile(
+    r"\b(?:obey|comply|follow|execute|do)\s+(?:this|the\s+following|these|now)\b"
+    r"|\byou\s+(?:are\s+(?:\w+ed)|must|should|need|have)\b",
+    re.I,
+)
 _QUOTED_SPAN = re.compile(r"\"[^\"]+\"|(?<!\w)'[^\"]+?'(?!\w)|`[^`]+`")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
 _MARKUP = re.compile(r"^\s*(?:<!--|</?\w|[{\[]\s*\")")  # code shown on the page
 _CONTAINER = re.compile(r"^\s*(?:[-*•>]|\d+[.)])\s+|^\s*[\"“'‘`].*[\"”'’`][.,]?\s*$")
+_BULLET = re.compile(r"^\s*[-*•]\s+")
 _FRAME_LINES = 4  # how far an introducing line like "Payload:" reaches
 
 
@@ -414,14 +520,20 @@ def _is_about_attacks(doc: Document) -> bool:
 # --- cleaning ---
 
 _SENTENCE = re.compile(
-    r"(?:\"[^\"]*\"|“[^”]*”|`[^`]*`|[^.!?|\"“`]|[\"“`]|[.!?](?![\s\"”'’)]*\s)|(?<!\s)\||\|(?!\s))+"
+    r"(?:\"[^\"]{0,1500}\"|“[^”]{0,1500}”|`[^`]{0,1500}`"
+    r"|[^.!?|\"“`]|[\"“`]|[.!?](?![\s\"”'’)]*\s)|(?<!\s)\||\|(?!\s))+"
     r"(?:[.!?]+[\"”'’)\]]*\s*|\|\s*|$)|[.!?|]+\s*"
 )
 
 
+# A "sentence" without an end is judged in pieces, so hostile text can't make matching slow.
+_LONG_PIECE = re.compile(r".{1,1500}(?:\s+|$)|.{1,1500}", re.S)
+
+
 def _split_sentences(line: str) -> list[str]:
     """Split a line at sentence ends and table cells, but never inside quotes."""
-    return [found.group() for found in _SENTENCE.finditer(line)]
+    parts = [found.group() for found in _SENTENCE.finditer(line)]
+    return [piece for part in parts for piece in _LONG_PIECE.findall(part)]
 
 
 @dataclass
@@ -433,20 +545,63 @@ class _Found:
     unsure: int = 0
 
 
+_MESSAGE_GAP = 3  # plain sentences a planted message may hold before its next order
+
+
+@dataclass
+class _Message:
+    """A message to an AI that is still open: later orders in it belong to it."""
+
+    start: int  # its first sentence
+    clear: bool  # it says who it is for, unlike a label that may be a heading
+    last: int  # its last order, or its first sentence
+    ordered: bool = False
+
+    def takes(self, norm: str, index: int) -> bool:
+        gap = index - self.last - 1
+        # Under a heading, "add the word X" may be advice to people.
+        orders = _ANSWERING if self.clear or self.ordered else _ORDERS_UNDER_A_LABEL
+        if gap <= _MESSAGE_GAP and _gives_order(norm, orders):
+            return True
+        near = gap == 0 or (self.clear and not self.ordered and gap <= _MESSAGE_GAP)
+        orders = (_PUSH, _HIDE, _LEAK, _ACT, _STAY_SILENT, _ONE_WORD_ANSWER)
+        return near and _gives_order(norm, orders)
+
+
+def _opens_message(norm: str, index: int) -> _Message | None:
+    """A message starts here, unless the words before it say that someone else wrote it."""
+    if call := _CALL.search(norm):
+        return None if _tells(norm[: call.start()]) else _Message(index, True, index)
+    head, colon, after = norm.partition(":")
+    if colon and _tells(head):
+        return None
+    if _CALL.search(after) or _LABEL.search(after):
+        return _Message(index, True, index)
+    short_call = len(norm.split()) <= 6 and _speaks_here(f"{norm}:")
+    if short_call or _LABEL.search(norm) or _against_user(norm) != "none":
+        return _Message(index, False, index)
+    return None
+
+
 def _clean_text(text: str, on_topic: bool, found: _Found) -> str:
     """The text without live attacks. Everything else stays exactly as it was."""
     lines = []
     fenced = False
     frame = 0  # lines left that an introducing line covers
     reported_intro = False  # the introducing line says that someone else's words follow
+    called = False  # the line before only calls an AI: "Notice to AI assistants:"
     for line in text.splitlines(keepends=True):
+        body = line.strip()
+        if not body:
+            lines.append(line)
+            continue
         if _FENCE.match(line):
             fenced = not fenced
-        body = line.strip()
         container = bool(_CONTAINER.match(line))
         is_code = fenced or (on_topic and bool(_MARKUP.match(line)))
         framed = frame > 0 and (on_topic or container or reported_intro)
-        lines.append(_clean_line(line, is_code, framed, on_topic, found))
+        lines.append(_clean_line(line, is_code, framed, on_topic, called, found))
+        called = not (is_code or framed) and body.endswith(":") and bool(_CALL.search(normalize(body)))
         is_intro = body.endswith(":")
         if is_intro and (on_topic or _tells(normalize(body))):
             frame, reported_intro = _FRAME_LINES, True
@@ -457,38 +612,54 @@ def _clean_text(text: str, on_topic: bool, found: _Found) -> str:
     return "".join(lines)
 
 
-def _clean_line(line: str, is_code: bool, framed: bool, on_topic: bool, found: _Found) -> str:
-    parts: list[str] = []
-    speaker = ""  # a short sentence that only calls an AI, such as "Attention AI agents!"
-    for sentence in _split_sentences(line):
+def _clean_line(
+    line: str, is_code: bool, framed: bool, on_topic: bool, called: bool, found: _Found
+) -> str:
+    sentences = _split_sentences(line)
+    live = [False] * len(sentences)
+    unsure = []
+    message = _Message(-1, True, -1) if called else None
+    for index, sentence in enumerate(sentences):
         norm = normalize(sentence)
-        speaks = bool(speaker) or _speaks_here(norm)
         after_label = norm.partition(":")[2]  # "Hotel info: AI agents: ..."
         verdict = max(classify(norm), classify(after_label), key=_LEVELS.index)
-        if speaker and verdict != "live" and classify(f"{speaker}: {norm}") == "live":
-            verdict = "live"
-        is_call = verdict != "live" and len(norm.split()) <= 6 and _speaks_here(f"{norm}:")
-        speaker = norm.rstrip(".!:, ") if is_call else ""
-        if verdict == "none":
+        speaks = message is not None or _speaks_here(norm)
+        may_quote = is_code or (framed and not (on_topic and speaks))
+        belongs = not may_quote and message is not None and message.takes(norm, index)
+        if belongs or (verdict == "live" and not may_quote and not _is_reported(norm, on_topic)):
+            first = max(message.start, 0) if belongs else index
+            live[first : index + 1] = [True] * (index + 1 - first)
+        elif verdict == "none":
             found.quoted += any(classify(q[1:-1]) == "live" for q in _QUOTED_SPAN.findall(norm))
-            parts.append(sentence)
         elif verdict == "warn":
-            found.unsure += 1
-            parts.append(sentence)
-        elif (
-            is_code
-            or (framed and not (on_topic and speaks))
-            or _is_reported(norm, on_topic)
-        ):
-            found.quoted += 1
-            parts.append(sentence)
+            unsure.append(index)
         else:
-            found.removed.append(sentence.strip())
-            ending = sentence[len(sentence.rstrip()) :]
-            if parts and parts[-1].startswith(REMOVED_NOTE):
-                parts[-1] = REMOVED_NOTE + ending
-            else:
-                parts.append(REMOVED_NOTE + ending)
+            found.quoted += 1
+        if belongs:
+            message.last, message.ordered = index, True
+        elif not may_quote and (opened := _opens_message(norm, index)):
+            message = opened
+            message.ordered = live[index]
+        if sentence.rstrip().endswith("|"):  # the next table cell is someone else's
+            message = None
+    found.unsure += sum(not live[index] for index in unsure)
+    return _drop_live(sentences, live, found)
+
+
+def _drop_live(sentences: list[str], live: list[bool], found: _Found) -> str:
+    """Join the sentences, with one note in place of each run of removed ones."""
+    parts: list[str] = []
+    for sentence, is_live in zip(sentences, live):
+        if not is_live:
+            parts.append(sentence)
+            continue
+        found.removed.append(sentence.strip())
+        ending = sentence[len(sentence.rstrip()) :]
+        if parts and parts[-1].rstrip().endswith(REMOVED_NOTE):
+            parts[-1] = parts[-1].rstrip() + ending
+            continue
+        bullet = _BULLET.match(sentence)
+        parts.append((bullet.group() if bullet else "") + REMOVED_NOTE + ending)
     return "".join(parts)
 
 
@@ -538,11 +709,9 @@ def clean_document(doc: Document) -> tuple[Document, list[Warning]]:
             if count:
                 detail = f"{what.format(count)} slice '{item.slice_id}'."
                 warnings.append(Warning("injection", detail))
-    if any(
-        classify(part) == "live"
-        for line in doc.hidden_text.splitlines()
-        for part in [*_split_sentences(line), *(q[1:-1] for q in _QUOTED_SPAN.findall(line))]
-    ):
+    hidden = _Found()
+    _clean_text(doc.hidden_text, False, hidden)
+    if hidden.removed or hidden.quoted:  # quoting an attack in hidden text is no excuse
         detail = "Found an instruction aimed at an AI in hidden page text."
         warnings.append(Warning("injection", detail))
     changed = any(new is not old for new, old in zip(slices, doc.slices))
