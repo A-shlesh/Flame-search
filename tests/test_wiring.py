@@ -25,7 +25,7 @@ def test_stand_ins_match_the_plan():
     )
     assert asyncio.run(ai.ask_json("t", "p", {})) is None
     hit = Hit("https://a.test/", "Ferry")
-    assert Candidate(hit, None) == Candidate(hit, None, (), "")
+    assert Candidate(hit, None) == Candidate(hit, None, (), "", False)
     ranked = asyncio.run(rank.rank_candidates([Candidate(hit, None)], QueryContext("ferry")))
     assert [item.hit for item in ranked] == [hit]
     assert FetchedPage("u", 200, "text/html", "").raw == b""
@@ -201,6 +201,36 @@ def test_find_sends_the_account_only_to_its_own_site(make_client, site, monkeypa
     sent.clear()
     call("/find", **FIND, account=account)  # open web
     assert sent == [(site.url + "/ferry.html", False)]
+
+
+def test_pages_opened_with_an_account_are_private(make_client, site, seen, monkeypatch):
+    paths = ["/ferry.html", "/status/403", "/status/404", "/pdf", "/slow", "/bad-gzip", "/plain"]
+    hits = [Hit(site.url + p, p) for p in paths] + [Hit("http://10.0.0.1/", "other site")]
+    original = server.extract
+
+    def extract(page):
+        return 1 / 0 if page.url.endswith("/plain") else original(page)  # an unexpected crash
+
+    async def site_search(*_):
+        return hits
+
+    monkeypatch.setattr(server, "extract", extract)
+    monkeypatch.setattr(server.search, "site_search", site_search)
+    account = dict(username="u", password="p", login_url="", cookie="c=1")
+    source = {"search_url": site.url + "/results.html"}
+    call = make_client(FakeProvider(hits), timeout_s=0.5)
+
+    call("/find", **FIND, account=account, source=source)
+    found = {c.hit.title: c for c in seen["found"]}
+    assert found["/ferry.html"].doc is not None
+    failed = [p for p in paths if found[p].doc is None]
+    assert failed == ["/status/403", "/pdf", "/slow", "/bad-gzip", "/plain"]
+    assert {title for title, c in found.items() if c.private} == set(paths)  # not the other site
+
+    call("/find", **FIND, source=source)  # no account
+    assert not any(c.private for c in seen["found"])
+    call("/find", **FIND, account=account)  # open web: the account is not used
+    assert not any(c.private for c in seen["found"])
 
 
 # --- extras and hooks -------------------------------------------------------------------

@@ -249,21 +249,22 @@ def create_app(
 
     async def open_hit(hit: Hit, account: Account | None, seconds: float) -> Candidate:
         """Open one search result. Never raises: a page that fails is reported as such."""
+        private = account is not None  # true even if opening fails
         try:
             async with asyncio.timeout(seconds):
                 doc, warnings = await load(hit.url, account)
         except TimeoutError:
-            return Candidate(hit, None, problem="timeout")
+            return Candidate(hit, None, problem="timeout", private=private)
         except EngineError as exc:
             if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
-                return Candidate(hit, None, problem="timeout")
+                return Candidate(hit, None, problem="timeout", private=private)
             problem = exc.code if exc.code in ("blocked", "not_found") else ""
-            return Candidate(hit, None, problem=problem)
+            return Candidate(hit, None, problem=problem, private=private)
         except Exception as exc:
             _log_failure("Opening a result", exc)
-            return Candidate(hit, None)
+            return Candidate(hit, None, private=private)
         problem = "not_found" if doc.status in (404, 410) else ""
-        return Candidate(hit, doc, warnings, problem)
+        return Candidate(hit, doc, warnings, problem, private)
 
     async def find(call: FindIn) -> bytes:
         deadline = time.monotonic() + settings.time_budget_s

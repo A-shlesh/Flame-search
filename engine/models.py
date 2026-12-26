@@ -97,6 +97,7 @@ class Candidate:
     doc: Document | None  # None if it could not be opened
     warnings: tuple[Warning, ...] = ()
     problem: str = ""  # "blocked", "not_found", "timeout" or ""
+    private: bool = False  # opened with account details: never send to AI, search or a log
 
 
 @dataclass(frozen=True)

@@ -64,6 +64,8 @@ class Candidate:                      # one search result after we opened it
     doc: Document | None              # None if it could not be opened
     warnings: tuple[Warning, ...] = ()
     problem: str = ""                 # "blocked", "not_found", "timeout" or ""
+    private: bool = False             # True if opened with account details, even if that failed.
+                                      # Never send a private page to Gemini, Tavily or a log
 
 # ai.py (Owner 3)      Never raises. Returns None when AI is off, slow or out of quota.
 async def ask_json(task: str, prompt: str, schema: dict, timeout_s: float = 5.0) -> dict | None
@@ -71,10 +73,14 @@ async def ask_json(task: str, prompt: str, schema: dict, timeout_s: float = 5.0)
 # rank.py (Owner 3)
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]
 
-# safety.py (Owner 4)  Returns the page with live attacks removed, plus its warnings.
+# safety.py (Owner 4)  Returns the page with live attacks removed, plus ALL its warnings, not only
+# injection. The server no longer calls check() itself, so clean() must include what it finds.
 def clean(doc: Document) -> tuple[Document, list[Warning]]
 
 # browser.py / login.py (Owner 2)     Fill the existing Renderer and Authenticator hooks.
+# The server calls these at start, with no arguments, if the files exist.
+def make_renderer() -> Renderer            # browser.py
+def make_authenticator() -> Authenticator  # login.py
 # pdf.py / charts.py / timeline.py (Owner 1)
 
 # extras: each file exposes `router`, a FastAPI APIRouter. server.py includes the ones it finds.
