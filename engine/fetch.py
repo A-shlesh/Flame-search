@@ -309,7 +309,8 @@ class Fetcher:
         content_type = header.split(";")[0].strip().lower()
         if content_type and not (
             content_type.startswith("text/")
-            or content_type in (*TEXT_TYPES, PDF)
+            or content_type in TEXT_TYPES
+            or content_type == PDF
             or content_type.endswith(("+json", "+xml"))
         ):
             raise EngineError("unsupported", "This content type is not supported yet.")

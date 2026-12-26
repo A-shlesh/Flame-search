@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import importlib.util
 import json
 import logging
 import pkgutil
 import time
 import traceback
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import ModuleType
 from typing import Annotated, Any, Literal
+from weakref import WeakKeyDictionary
 
 import httpx
 from fastapi import APIRouter, FastAPI, Request
@@ -46,7 +46,6 @@ OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_SLICES, MAX_WARNINGS = 10, 200, 20
 OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
-PAGE_CACHE_ITEMS, PAGE_CACHE_CHARS = 64, 32_000_000
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
 
@@ -139,71 +138,33 @@ def _log_failure(what: str, exc: Exception) -> None:
 # --- teammates' modules ----------------------------------------------------------------
 
 
-def _find_routers() -> list[APIRouter]:
-    """The `router` of every module in this package that has one.
-
-    A broken extra is logged and skipped, so it can't stop the three contract endpoints.
-    """
-    routers = []
+def _load_modules() -> dict[str, ModuleType]:
+    """Every module in this package by name. A broken one is logged and skipped."""
+    modules = {}
     for info in pkgutil.iter_modules([str(Path(__file__).parent)]):
         if info.name in ("__main__", "server"):
             continue
         try:
-            module = importlib.import_module(f"{__package__}.{info.name}")
+            modules[info.name] = importlib.import_module(f"{__package__}.{info.name}")
         except Exception as exc:
             _log_failure(f"Loading {info.name}", exc)
-            continue
-        if isinstance(router := getattr(module, "router", None), APIRouter):
-            routers.append(router)
-    return routers
+    return modules
 
 
-def _make_hook(module: str, factory: str) -> Any:
-    """Call engine/<module>.py's factory if the file exists. None means: hook not used."""
-    if importlib.util.find_spec(f"{__package__}.{module}") is None:
+def _make_hook(module: ModuleType | None, factory: str) -> Any:
+    """The browser or login hook, or None if its file is missing or fails."""
+    if module is None:
         return None
     try:
-        return getattr(importlib.import_module(f"{__package__}.{module}"), factory)()
+        return getattr(module, factory)()
     except Exception as exc:
-        _log_failure(f"Loading {module}", exc)
+        _log_failure(factory, exc)
         return None
 
 
-# --- pages ----------------------------------------------------------------------------
-
-
-class _Pages:
-    """Extracted, cleaned pages, so /open doesn't redo the work of /inspect.
-
-    The key is the fetched page itself: changed content is never served from here, and the
-    fetcher still decides who may see which page. In memory only.
-    """
-
-    def __init__(self) -> None:
-        self._items: OrderedDict[FetchedPage, tuple[Document, tuple[Warning, ...]]] = OrderedDict()
-        self._chars = 0
-
-    async def read(self, page: FetchedPage) -> tuple[Document, tuple[Warning, ...]]:
-        if page in self._items:
-            self._items.move_to_end(page)
-            return self._items[page]
-        done = await asyncio.to_thread(self._work, page)
-        if page not in self._items:
-            self._items[page] = done
-            self._chars += self._size(page)
-        while len(self._items) > PAGE_CACHE_ITEMS or self._chars > PAGE_CACHE_CHARS:
-            old, _ = self._items.popitem(last=False)
-            self._chars -= self._size(old)
-        return done
-
-    @staticmethod
-    def _size(page: FetchedPage) -> int:
-        return len(page.text) + len(page.raw)
-
-    @staticmethod
-    def _work(page: FetchedPage) -> tuple[Document, tuple[Warning, ...]]:
-        doc, warnings = safety.clean(extract(page))
-        return doc, tuple(warnings)
+def _read(page: FetchedPage) -> tuple[Document, tuple[Warning, ...]]:
+    doc, warnings = safety.clean(extract(page))
+    return doc, tuple(warnings)
 
 
 # --- app ------------------------------------------------------------------------------
@@ -215,10 +176,11 @@ def create_app(
     provider: search.WebProvider | None = None,
 ) -> FastAPI:
     settings = settings or Settings.load()
+    modules = _load_modules()
     hooks = []
     if fetcher is None:
-        renderer = _make_hook("browser", "make_renderer")
-        authenticator = _make_hook("login", "make_authenticator")
+        renderer = _make_hook(modules.get("browser"), "make_renderer")
+        authenticator = _make_hook(modules.get("login"), "make_authenticator")
         hooks = [hook for hook in (renderer, authenticator) if hasattr(hook, "aclose")]
         fetcher = Fetcher(
             renderer=renderer,
@@ -226,7 +188,10 @@ def create_app(
             timeout_s=min(12.0, settings.time_budget_s * 2 / 3),
         )
     provider = provider or search.make_provider(settings)
-    pages = _Pages()
+    # Extracted pages, each kept only as long as the fetcher keeps the page itself.
+    pages: WeakKeyDictionary[FetchedPage, tuple[Document, tuple[Warning, ...]]] = (
+        WeakKeyDictionary()
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -245,26 +210,28 @@ def create_app(
             raise EngineError("blocked", f"The site refused the request (HTTP {page.status}).")
         if page.status >= 400 and page.status not in (401, 404, 410):
             raise EngineError("internal", f"The site answered HTTP {page.status}.")
-        return await pages.read(page)
+        if page not in pages:
+            pages[page] = await asyncio.to_thread(_read, page)
+        return pages[page]
 
     async def open_hit(hit: Hit, account: Account | None, seconds: float) -> Candidate:
         """Open one search result. Never raises: a page that fails is reported as such."""
-        private = account is not None  # true even if opening fails
+        doc, warnings, problem = None, (), ""
         try:
             async with asyncio.timeout(seconds):
                 doc, warnings = await load(hit.url, account)
+            if doc.status in (404, 410):
+                problem = "not_found"
         except TimeoutError:
-            return Candidate(hit, None, problem="timeout", private=private)
+            problem = "timeout"
         except EngineError as exc:
             if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
-                return Candidate(hit, None, problem="timeout", private=private)
-            problem = exc.code if exc.code in ("blocked", "not_found") else ""
-            return Candidate(hit, None, problem=problem, private=private)
+                problem = "timeout"
+            elif exc.code in ("blocked", "not_found"):
+                problem = exc.code
         except Exception as exc:
             _log_failure("Opening a result", exc)
-            return Candidate(hit, None, private=private)
-        problem = "not_found" if doc.status in (404, 410) else ""
-        return Candidate(hit, doc, warnings, problem, private)
+        return Candidate(hit, doc, warnings, problem, private=account is not None)
 
     async def find(call: FindIn) -> bytes:
         deadline = time.monotonic() + settings.time_budget_s
@@ -387,8 +354,9 @@ def create_app(
 
     # Extras come last, so they can't replace a contract endpoint.
     app.state.load = load
-    for router in _find_routers():
-        app.include_router(router)
+    for module in modules.values():
+        if isinstance(router := getattr(module, "router", None), APIRouter):
+            app.include_router(router)
 
     @app.exception_handler(EngineError)
     async def extra_failed(_: Request, exc: EngineError) -> Response:

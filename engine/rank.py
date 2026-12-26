@@ -1,8 +1,8 @@
 """Order search hits and slices by relevance (BM25).
 
-    results = rank_hits(hits, context)          # /find
-    results = await rank_candidates(found, context)  # /find, after opening the pages
-    slices = rank_slices(doc.slices, query)     # /inspect
+    results = rank_hits(hits, context)               # /find, before opening the pages
+    results = await rank_candidates(found, context)  # /find, after opening them
+    slices = rank_slices(doc.slices, query)          # /inspect
 
 Hooks: trust_score, freshness_score and role_score are neutral until a teammate fills them in.
 """

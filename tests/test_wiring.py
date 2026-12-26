@@ -96,17 +96,14 @@ def test_open_reuses_the_page_inspect_extracted(call, site, monkeypatch):
     assert len(runs) == 1
 
 
-def test_page_cache_stays_small(monkeypatch):
-    monkeypatch.setattr(server, "PAGE_CACHE_ITEMS", 2)
-
-    async def run():
-        pages = server._Pages()
-        for i in range(5):
-            await pages.read(FetchedPage("https://a.test/", 200, "text/html", f"<p>{i}</p>"))
-        return pages
-
-    pages = asyncio.run(run())
-    assert len(pages._items) == 2 and pages._chars == 2 * len("<p>0</p>")
+def test_extracted_pages_are_dropped_with_the_fetched_page(make_client, site, monkeypatch):
+    runs = []
+    original = server.extract
+    monkeypatch.setattr(server, "extract", lambda page: runs.append(1) or original(page))
+    call = make_client(cache_ttl_s=0)
+    for _ in range(2):
+        call("/inspect", url=site.url + "/ferry.html", query="x")
+    assert len(runs) == 2
 
 
 def test_endpoints_serve_the_cleaned_page(call, site, monkeypatch):
@@ -241,7 +238,6 @@ def add_module(monkeypatch):
     """Pretend engine/<name>.py exists."""
     names = []
     listed = server.pkgutil.iter_modules
-    find_spec = server.importlib.util.find_spec
 
     def add(name, **contents):
         module = types.ModuleType(f"engine.{name}")
@@ -254,11 +250,6 @@ def add_module(monkeypatch):
         server.pkgutil,
         "iter_modules",
         lambda path: [*listed(path), *(types.SimpleNamespace(name=n) for n in names)],
-    )
-    monkeypatch.setattr(
-        server.importlib.util,
-        "find_spec",
-        lambda name: name if name.removeprefix("engine.") in names else find_spec(name),
     )
     return add
 

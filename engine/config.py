@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -60,10 +59,9 @@ def _gemini_keys(text: Callable[[str], str]) -> tuple[tuple[int, str], ...]:
 
 def _seconds(value: str) -> float:
     try:
-        seconds = float(value or 18.0)
+        if 0 < (seconds := float(value or 18.0)) < 60:
+            return seconds
     except ValueError:
-        seconds = math.nan
-    if not 0 < seconds < 60:  # also false for NaN
-        log.warning("TIME_BUDGET_S must be a number of seconds under 60. Using 18.")
-        return 18.0
-    return seconds
+        pass
+    log.warning("TIME_BUDGET_S must be a number of seconds under 60. Using 18.")
+    return 18.0
