@@ -18,13 +18,14 @@
     <a href="#inspect" data-icon="scan">Inspect page</a>
     <a href="#verify" data-icon="shield">Verify claim</a>
     <a href="#watch" data-icon="pulse">Page watch <b id="count">0</b></a>
+    <a href="#copycat" data-icon="copy">Copycat check</a>
   </nav>
   <div class="foot"><small>Local workspace</small><div data-icon="terminal">agent-search/1</div></div>
 </aside>
 <main>
   <header><div class="crumb"><small>Workspace</small><span data-icon="right"></span><small id="section">Search</small></div>
     <div class="quick" data-icon="search"><input type="search" id="filter" aria-label="Filter recent searches" placeholder="Find recent…"></div>
-    <span class="avatar" title="Pavan A G">PA</span>
+    <span class="avatar">CAPS_Lock</span>
   </header>
   <section id="search" class="view">
     <div class="hero panel">
@@ -49,6 +50,7 @@
         <a href="#inspect" class="panel"><div class="art"></div><strong>Inspect page</strong><p>Explore sections, tables and charts.</p></a>
         <a href="#verify" class="panel"><div class="art"></div><strong>Verify claim</strong><p>Check a statement against a source.</p></a>
         <a href="#watch" class="panel"><div class="art"></div><strong>Page watch</strong><p>Compare a page with a saved copy.</p></a>
+        <a href="#copycat" class="panel"><div class="art"></div><strong>Copycat check</strong><p>Group sources with shared wording.</p></a>
       </div>
     </div>
   </section>
@@ -66,7 +68,16 @@
     <form><input required type="url" placeholder="https://…" aria-label="Page to watch"><button class="primary">Save snapshot</button></form>
     <div id="saved"></div>
   </section>
+  <section id="copycat" class="view panel tool" hidden>
+    <small>Source tools / 04</small><h1>Copycat check</h1>
+    <p id="instructions">Enter 2 to 12 public URLs, one per line. Pages with very similar wording count as one source.</p>
+    <form>
+      <textarea required rows="5" aria-label="Public URLs" aria-describedby="instructions" placeholder="https://…"></textarea>
+      <button class="primary">Compare pages</button>
+    </form>
+  </section>
   <div id="status" role="status"></div>
+  <section id="comparison" class="panel" aria-label="Token comparison" aria-live="polite" hidden></section>
   <div id="output"></div>
   <section id="history" class="view">
     <div class="row"><h2>Recent searches</h2><button id="clear">Clear history</button></div>

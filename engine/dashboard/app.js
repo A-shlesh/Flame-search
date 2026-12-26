@@ -15,6 +15,7 @@ function action(text, fn, cls) {
 
 // Local line art. API text is always inserted through textContent.
 const paths = {
+  copy:"M8 8h13v13H8z M16 5V3H3v13h2",
   layers:"M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
   search:"M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M16 16l6 6",
   clock:"M22 12a10 10 0 1 1-10-10 10 10 0 0 1 10 10 M12 6v6l4 2",
@@ -44,7 +45,8 @@ ${repeat(9,j=>`<path d="M4 ${j*10+5}h${j%3===2?47:79}"/>`)}</g></g>`)}
 const patterns = [
   repeat(19,i=>`<rect x="-46" y="-46" width="92" height="92" transform="rotate(${i*3.6})" opacity=".56"/>`),
   repeat(28,i=>`<ellipse rx="63" ry="32" transform="rotate(${i*6.43})" opacity=".53"/>`),
-  repeat(24,i=>`<path d="M-118 ${i*2-12}C-45 ${i*5-160} -46 ${170-i*4} 5 ${i*3-21}S70 ${i*6-87} 118 ${i*2-14}" opacity=".6"/>`)
+  repeat(24,i=>`<path d="M-118 ${i*2-12}C-45 ${i*5-160} -46 ${170-i*4} 5 ${i*3-21}S70 ${i*6-87} 118 ${i*2-14}" opacity=".6"/>`),
+  repeat(13,i=>`<circle cx="${i*7-42}" r="52" opacity=".55"/>`)
 ];
 all(".art").forEach((el,i)=>{
   el.innerHTML=grid(i+1,i===2?'<g transform="translate(0 11) scale(.86 .67)">'+patterns[i]+'</g>':patterns[i],158);
@@ -74,7 +76,8 @@ async function post(path,body,signal) {
 }
 function navigate() {
   view=location.hash.slice(1);
-  if (!["search","inspect","watch","verify","history"].includes(view)) view="search";
+  if (!["search","inspect","watch","verify","history","copycat"].includes(view)) view="search";
+  comparison.hidden=true;
   begin("");
   output.replaceChildren();
   all(".view").forEach(el=>el.hidden=el.id!==view && !(view==="search" && el.id==="history"));
@@ -122,6 +125,23 @@ function link(url,label) {
 }
 const estimate=obj=>Math.ceil(new TextEncoder().encode(JSON.stringify(obj)).length/4);
 
+// --- token comparison ---
+const comparison=$("#comparison");
+function showTokens(total,used,count) {
+  const stats=make("div",null,"metrics");
+  for(const [label,value] of [["Full page tokens",total],["Our tokens",used]]) {
+    const cell=make("div",null,"metric");
+    cell.append(make("small",label),make("strong",value?.toLocaleString()??"—"));
+    stats.append(cell);
+  }
+  const pct=total?Math.round((1-used/total)*100):null;
+  const summary=pct===null?"Full count unavailable":Math.abs(pct)+(pct<0?"% overhead":"% saved");
+  const note=make("div",null,"row");
+  note.append(make("b",summary),make("span","Estimate · outline + "+count+" distinct section"+(count===1?"":"s")));
+  comparison.replaceChildren(stats,note);
+  comparison.hidden=false;
+}
+
 // Ranked sources and evidence
 ask.onsubmit=async event=>{
   event.preventDefault();
@@ -130,6 +150,7 @@ ask.onsubmit=async event=>{
   const signal=begin("Finding and ranking sources…"), start=performance.now();
   output.replaceChildren();
   $("#tools").hidden=true;
+  comparison.hidden=true;
   $("#history").hidden=true;
   historyItems.unshift({query,role,age});
   historyItems.splice(20);
@@ -137,8 +158,14 @@ ask.onsubmit=async event=>{
     const {results}=await post("/find",{query,role:role||null,freshness:age?{max_age_days:Number(age)}:null},signal);
     const elapsed=((performance.now()-start)/1000).toFixed(2);
     statusLine.textContent="";
-    output.append(make("h2",results.length+(results.length===1?" source":" sources")+" · "+elapsed+" s"));
+    const heading=make("div",null,"row");
+    heading.append(make("h2",results.length+(results.length===1?" source":" sources")+" · "+elapsed+" s"));
+    output.append(heading);
     if(!results.length) return output.append(make("p","No results. Try a broader question or a longer time range."));
+    if(results.length>1) heading.append(action("Copycat check",()=>{
+      go("copycat");
+      $("#copycat textarea").value=results.slice(0,12).map(hit=>hit.url).join("\n");
+    }));
     const split=make("div",null,"split"), list=make("div"), detail=make("section",null,"panel detail");
     split.append(list,detail);
     output.append(split);
@@ -155,6 +182,7 @@ ask.onsubmit=async event=>{
   } catch(e){failure(e,signal)}
 };
 async function inspect(url,query,detail) {
+  comparison.hidden=true;
   const signal=begin("");
   detail.replaceChildren(make("small","Source evidence"),make("p","Inspecting page…"));
   try {
@@ -169,6 +197,7 @@ async function inspect(url,query,detail) {
     let total;
     const seen=new Map();
     async function openSlice() {
+      comparison.hidden=true;
       const active=begin("");
       evidence.replaceChildren(make("p","Opening section…"));
       try {
@@ -176,9 +205,9 @@ async function inspect(url,query,detail) {
         seen.set(row.slice_id,estimate(row));
         evidence.replaceChildren(make("small",row.kind+" · "+(row.date||"Undated")));
         warnings(evidence,row.warnings.filter(w=>!info.warnings.some(x=>x.code===w.code&&x.detail===w.detail)));
-        const metrics=make("div",null,"metrics"),actions=make("div",null,"actions");
+        const actions=make("div",null,"actions");
         const used=estimate(info)+[...seen.values()].reduce((a,b)=>a+b,0);
-        evidence.append(make("pre",row.content),metrics);
+        evidence.append(make("pre",row.content));
         actions.append(action("Watch page",()=>saveWatch(url)),action("Verify claim",()=>{
           go("verify");
           $("#verify input").value=url;
@@ -186,14 +215,7 @@ async function inspect(url,query,detail) {
         }));
         evidence.append(actions);
         if(total===undefined) total=(await post("/dashboard/tokens",{url},active)).tokens;
-        const pct=total?Math.round((1-used/total)*100):null;
-        for(const [name,value] of [["Full page",total?.toLocaleString()],["Returned",used.toLocaleString()],
-           [pct<0?"Overhead":"Saved",pct===null?null:Math.abs(pct)+"%"]]){
-          const cell=make("div",null,"metric");
-          cell.append(make("small",name),make("strong",value??"—"));
-          metrics.append(cell);
-        }
-        metrics.after(make("p","Estimated tokens · outline and "+seen.size+" distinct opened section(s)."));
+        showTokens(total,used,seen.size);
       } catch(e){
         if(!active.aborted) {
           if(!evidence.querySelector("pre")) evidence.replaceChildren();
@@ -210,6 +232,32 @@ $("#inspect form").onsubmit=e=>{
   const detail=make("div",null,"panel detail");
   output.replaceChildren(make("h2","Page outline"),detail);
   inspect(e.target.elements[0].value,e.target.elements[1].value,detail);
+};
+
+// --- shared wording ---
+function showGroup(title,urls) {
+  const card=make("div",null,"panel detail");
+  for(const url of urls) card.append(make("p",url));
+  output.append(make("h2",title),card);
+}
+$("#copycat form").onsubmit=async event=>{
+  event.preventDefault();
+  const lines=$("#copycat textarea").value.split("\n").map(line=>line.trim());
+  const urls=[...new Set(lines.filter(Boolean))];
+  const signal=begin("Comparing public pages…");
+  output.replaceChildren();
+  if(urls.length<2 || urls.length>12 || urls.some(url=>!/^https?:\/\//i.test(url) || !URL.canParse(url))) {
+    statusLine.textContent="Enter 2 to 12 different HTTP or HTTPS URLs, one per line.";
+    return;
+  }
+  try {
+    const {source_count,groups,uncompared}=await post("/copycat",{urls},signal);
+    const count=groups.flat().length;
+    statusLine.textContent=count?count+" page"+(count===1?"":"s")+" compared · "+source_count+
+      " distinct source"+(source_count===1?"":"s"):"No pages could be compared.";
+    groups.forEach((group,i)=>showGroup("Source "+(i+1)+(group.length>1?" · Shared wording":""),group));
+    if(uncompared.length) showGroup("Not compared",uncompared);
+  } catch(e){failure(e,signal)}
 };
 
 // Proof checker and public snapshots
