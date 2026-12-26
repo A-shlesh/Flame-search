@@ -233,9 +233,10 @@ def test_the_plans_own_price_table_comes_with_its_base_price(reader):
 @pytest.mark.parametrize("question, row", [
     ("Tarn Bridge opening year history", "Opened | 30 June 1894"),
     ("birth year of the engineer Ada Tarn", "Born | 1815 in Dorn"),
+    ("When did Tarn Bridge open?", "Opened | 30 June 1894"),
 ])
 def test_year_of_an_event_is_found_in_the_facts_table(reader, question, row):
-    rows = ["Tarn | Tarn", "Opened | 30 June 1894", "Born | 1815 in Dorn", *(f"Fact {i} | {'x' * 30}" for i in range(20))]
+    rows = ["Tarn | Tarn", "Opened | 30 June 1894", "Born | 1815 in Dorn", "Height | 120 m (394 ft)", *(f"Fact {i} | {'x' * 30}" for i in range(20))]
     facts = table("Tarn", rows, "Name | Value", top="Tarn")
     prose = section("p", "Visits", "The history show opens each year on 9 May and closes at night.", "Tarn")
     assert asked(facts, question, prose).text.split("\n") == ["Name | Value", row]
@@ -338,6 +339,12 @@ def test_a_general_question_gets_the_main_limits_prices_or_safeguards(reader):
     safety = site("Pier security", f"<h1>Pier security</h1><p>{LONG * 9}</p><h2>Design</h2><p>Each customer runs in an isolated process of its own.</p><h2>Updates</h2><p>We apply security patches within 24 hours.</p>")
     opened = first_of(safety, "Pier launch review")
     assert "isolated process" in opened and "within 24 hours" in opened
+
+
+def test_a_measure_is_found_in_a_sentence(reader):
+    lead = "The Tarn Tower is a tower in Dorn. " + "It is a well known sight. " * 40
+    more = f"<h2>Works</h2><p>{LONG} The tower is 120 m tall. {LONG}</p><h2>Rivals</h2><p>Many people like how it looks. {LONG}</p>"
+    assert "The tower is 120 m tall." in first_of(article("Tarn Tower", lead, more), "How tall is Tarn Tower?")
 
 
 def test_the_sentence_that_links_two_people_is_shown(reader):

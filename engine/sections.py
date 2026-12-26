@@ -457,6 +457,22 @@ ROWS = {  # the same in a table of facts
     re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"^(?:architects?|designers?|designed by|design by)(?:\(s\))?$", re.I),
     re.compile(r"\bchief engineer|\bstructural engineer", re.I): re.compile(r"^(?:chief |structural )?engineers?$|^engineering design by$", re.I),
 }
+UNIT = r"\d[\d,.]*[\s\u00a0-]?(?:m|ft|km|mi|metres?|meters?|feet|foot|kilomet(?:re|er)s?|miles?|kg|tonnes?|tons?|lb|pounds?)\b"
+MEASURES = [  # what a question measures, the row that says it, and how a sentence says it
+    (re.compile(rf"\bhow (?:{asks})\b|\b(?:{name}) of (?:the )?[A-Z]", re.I), re.compile(rf"^(?:{name})\b.{{0,20}}$", re.I),
+     re.compile(rf"(?:{says}).{{0,60}}{UNIT}|{UNIT}.{{0,40}}(?:{says})", re.I))
+    for asks, name, says in (
+        ("tall|high", "(?:total |architectural |structural )?height|elevation|roof|tip", r"\btall\b|\bhigh\b|\bheight\b|\belevation\b"),
+        ("long is|long was", "(?:total )?length", r"\blong\b|\blength\b"),
+        ("deep", "(?:max\\.? |maximum |average )?depth", r"\bdeep\b|\bdepth\b"),
+        ("heavy|much does", "weight|mass", r"\bweigh\w*\b|\bmass\b"),
+        ("wide", "width", r"\bwide\b|\bwidth\b"),
+    )
+]
+MEASURES.append((
+    re.compile(r"\bpopulation of\b|\bhow many people live\b", re.I), re.compile(r"^population\b", re.I),
+    re.compile(r"\bpopulation\b.{0,60}\d[\d,.]{4,}|\d[\d,.]{4,}.{0,30}\b(?:people|inhabitants|residents)\b", re.I)))
+WHEN = re.compile(r"\b(?:when|year|date)\b", re.I)
 TOP = 8  # how many slices the head of an article takes
 AWARD = re.compile(r"[\w ,.'()-]{0,60}\b(?:prize|award|medal)\b[\w ,.'()-]{0,40}\b(?:19|20)\d\d$", re.I)  # "Nobel Peace Prize 1917"
 TOPIC = re.compile(r"\b(?:names?|naming|etymology|opening|dedication|launch|design)\b", re.I)
@@ -468,13 +484,14 @@ LEAD = 700  # characters of the first paragraph
 def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
     """For a question about a birth, an opening or a prize: the first paragraph of the article,
     the rows of its facts table, and the sentence that says what these two don't."""
-    if not FACT.search(query) or re.search(r"\bv\. ", query):
+    asked = {SAME.get(word) for word in tokenize(query)} & {*EVENTS, "awarded"}
+    measures = [(row, says) for asks, row, says in MEASURES if asks.search(query)]
+    if not (FACT.search(query) or measures or asked and WHEN.search(query)) or re.search(r"\bv\. ", query):
         return []
     lead = _lead(slices[:TOP], page_title)
     if not lead:
         return []
     found = [lead]
-    asked = {SAME.get(word) for word in tokenize(query)} & {*EVENTS, "awarded"}
     for item in slices[:TOP]:
         lines = item.text.split("\n")
         rows = _fact_rows(lines, asked, item.kind == "table")
@@ -482,6 +499,8 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
             named = [row for asks, row in ROWS.items() if asks.search(query)]
             rows += [n for n, line in enumerate(lines) if n not in rows
                      and any(row.match(_cells(line)[0].split(" / ")[-1].strip()) for row in named)]
+            rows += [n for n, line in enumerate(lines) if n not in rows and re.search(r"\d", line.partition(" | ")[2])
+                     and any(row.match(step.strip()) for row, _ in measures for step in _cells(line)[0].split(" / "))][:3]
         if rows := sorted(rows):
             found.append(_part(item, lines, rows))
             break
@@ -493,7 +512,7 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
                 found.append(_part(item, lines, named))
                 break
     wanted = [NEAR[event] for event in EVENTS if event in asked]
-    wanted += [says for asks, says in SAYS.items() if asks.search(query)]
+    wanted += [says for asks, says in SAYS.items() if asks.search(query)] + [says for _, says in measures]
     formal = re.search(r"\bofficial|\bdate\b", query, re.I)
     for says in wanted:
         text = "\n".join(part.text for part in found)

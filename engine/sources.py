@@ -38,6 +38,8 @@ async def _say_who(request: httpx.Request) -> None:
         request.headers["User-Agent"] = WIKI_AGENT
 HEDGE_S = 1.5  # how long a free source has before the paid search starts as well
 EXTRA_S = 3.6  # how long a paid search's results may wait for a free source
+MORE_S = 1.6  # and how much longer if a question needs several articles, one after another
+SLOW_S = 1.6  # after this, a request to the encyclopedia is sent once more
 TOTAL_S = 3.7  # for everything; the caller gives up on a search after 4 seconds
 
 
@@ -113,16 +115,16 @@ ENCYCLOPEDIC = re.compile(
     r"|\bopen(?:ed|ing) (?:year|date|as)|\bdedicat|\bcensus\b|\bpopulation\b|\bmedals?\b|\bolympics?\b"
     r"|\bworld cup\b|\bstandings\b|\bchampionships?\b|\bnobel\b|\blaureate|\bexplorer\b|\bdiscover(?:ed|y)\b"
     r"|\binvent(?:ed|or)|\barchitect\b|\bdesigner\b|\b(?:longest|tallest|largest|highest|deepest|oldest)\b"
-    r"|\blaunch (?:year|date)|\bhow (?:tall|high|long|deep|old|far)\b|^(?:who|when|where)\b"
+    r"|\blaunch (?:year|date)|\bhow (?:tall|high|long|deep|old|far)\b|(?:^|[.?!] )(?:who|when|where)\b"
     r"|\bin what year\b|\bcapital of\b|\b(?:height|length|depth|area|speed|mass|temperature) of\b", re.I
 )
 NOT_ENCYCLOPEDIC = re.compile(
     r"\bv\. |\b10-?K\b|\bannual report\b|\bRFC\b|\bPEP\b|\brelease|\bversion\b|\bAPI\b|\bdocumentation\b"
-    r"|\bopening hours\b|\bpric(?:e|ing)\b", re.I
+    r"|\bopening hours\b|\bpric(?:e|ing)\b|\bhow long (?:does|do|can|will)\b", re.I
 )
 STOP = frozenset(
     "a an and are as at be by do does for from has have how i in is it its of on or that the this to was were "
-    "what when where which who whom will with give find".split()
+    "what when where which who whom will with give find i'm i’m what's what’s who's who’s does did if according".split()
 )
 NAME = re.compile(
     r"(?:\b(?:1[5-9]|20)\d\d )?\b(?:[A-Z]\.|[A-ZÀ-Þ][\w'’-]*)"
@@ -169,6 +171,7 @@ RELATIONS = [  # what a question asks about a thing, and how the article on it s
     (r"\bexplorer\b", r"\bexplor|\bnamed\b"),
 ]
 SUPERLATIVE = re.compile(r"\b(?:longest|tallest|largest|highest|deepest|oldest)\b", re.I)
+RECORD = re.compile(r"\b(?:youngest|oldest|first|last|only)\b.*\bever\b|\b(?:youngest|oldest)\b", re.I)  # one of all, so none by name
 TRADES = re.compile(r"\b(?:architect|engineer|explorer|astronomer|physicist|politician|author|artist|inventor)\b", re.I)
 LIFE = re.compile(r"\(?\bborn\b[^.;]{0,60}\d{4}|\([^()]{0,120}\d{4}\s?[–-]\s?[^()]{0,40}\d{4}\)", re.I)
 BIRTH = re.compile(r"\bbirth|\bborn\b", re.I)
@@ -280,7 +283,10 @@ class Encyclopedia:
                 "explaintext": 1, "exlimit": "max",
             }
         try:
-            reply = await self._client.get(self.URL, params=asked)
+            try:
+                reply = await self._client.get(self.URL, params=asked, timeout=SLOW_S)
+            except httpx.TimeoutException:  # now and then one request hangs
+                reply = await self._client.get(self.URL, params=asked, timeout=SLOW_S)
             if reply.status_code != 200:
                 wait = reply.headers.get("Retry-After", "")
                 self._rest_until = time.monotonic() + (int(wait) if wait.isdigit() else 30)
@@ -331,7 +337,9 @@ def _titles(query: str) -> list[str]:
     """Names to look for as titles. "Fern Tower Paris" is also tried without its last word."""
     found = [name for name in names(query) if " " in name][:2]
     found += [name.rsplit(" ", 1)[0] for name in found if name.count(" ") > 1]
-    return found[:4]
+    if made := re.search(r"\b(?:invent\w*|discover\w*)(?: of)? (?:the |an? )?([a-z]{4,})\b", query):
+        found.append(made[1].capitalize())  # "who invented the telephone"
+    return found[:4] or [name for name in names(query) if len(name) > 3][:1]
 
 
 def _describes(query: str) -> bool:
@@ -356,6 +364,15 @@ def named_publishers(query: str) -> set[str]:
         if len(words) > 2:
             found |= {"".join(word[0] for word in words[i : i + 3]).lower() for i in range(len(words) - 2)}
     return found
+
+
+def absent_company(query: str, hits: Sequence[Hit]) -> str:
+    """The company a question names, if no page of its own is among the results: "stripe"."""
+    if is_encyclopedic(query):
+        return ""
+    words = [word.lower() for word in names(query) if re.fullmatch(r"[A-Z][a-z]{3,}", word)]
+    labels = {label for hit in hits for label in (urlsplit(hit.url).hostname or "").split(".")[-3:-1]}
+    return next((word for word in sorted(words, key=query.lower().index) if word not in labels), "") if not labels & set(words) else ""
 
 
 def _is_from(url: str, publishers: set[str]) -> bool:
@@ -661,7 +678,7 @@ class WithSources:
             await asyncio.wait([free], timeout=HEDGE_S)
             if not (free.done() and free.result()[1]):
                 web = asyncio.create_task(self._web(query, limit, max_age_days))
-                await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S)
+                await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S + MORE_S * _describes(query))
             articles, sure = free.result() if free.done() else ([], False)
             if sure:
                 if publishers := named_publishers(query):  # its own page belongs next to the article
@@ -670,6 +687,9 @@ class WithSources:
                     return _keep(query, sure)
                 return _keep(query, sure) and articles
             found, failure = await web
+            if found and (company := absent_company(query, found)):
+                own, _ = await self._web(query, limit, max_age_days, *(f"{company}.{end}" for end in ("com", "org", "io", "dev")))
+                found = own[:5] + found
         finally:
             for task in filter(None, (free, web)):
                 task.cancel()
@@ -682,7 +702,7 @@ class WithSources:
 
     async def _free(self, query: str) -> tuple[list[Hit], list[Hit]]:
         """Pages from the registers or the encyclopedia, and those of them that surely answer."""
-        if exact := await self._registers.find(query):
+        if not RECORD.search(query) and (exact := await self._registers.find(query)):
             return exact, exact
         if season := await self._existing(Encyclopedia.pages(seasons(query)), strict=True):
             return season[:1], season[:1]
@@ -729,13 +749,13 @@ class WithSources:
             return otherwise
 
     async def _web(
-        self, query: str, limit: int, age: int | None, site: str = ""
+        self, query: str, limit: int, age: int | None, *sites: str
     ) -> tuple[list[Hit], EngineError | None]:
         """What a paid search finds, kept to one site if it can do that, or why it failed."""
         web, more = self.web, {}
         for one in (self.web, getattr(self.web, "primary", None)):  # a search with a backup hides the first one
-            if site and one and "sites" in inspect.signature(one.search).parameters:
-                web, more = one, {"sites": [site]}
+            if any(sites) and one and "sites" in inspect.signature(one.search).parameters:
+                web, more = one, {"sites": [site for site in sites if site]}
         try:
             found = await web.search(query, limit, age, **more)
         except EngineError as exc:

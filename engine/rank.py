@@ -726,7 +726,11 @@ EVENTS = {  # how a page says it: the word that stands for all of them
     "founded": "founding foundation established establishment formed formation created creation",
     "opened": "opening inaugurated inauguration open",
     "born": "birth",
-    "died": "death",
+    "died": "death die dies",
+    "invented": "invention invent",
+    "discovered": "discovery discover",
+    "built": "build constructed",
+    "sank": "sink sinking sunk",
     "launched": "launch launching",
     "dedicated": "dedication",
 }
