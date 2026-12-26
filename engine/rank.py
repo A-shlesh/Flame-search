@@ -58,6 +58,14 @@ YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 LATEST = re.compile(r"\b(?:latest|newest|most recent|current)\b", re.I)
 DOCS = re.compile(r"\b(?:docs?|documentation|manuals?|reference|guides?)\b", re.I)
 OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old version|unsupported version)\b", re.I)
+PREVIEW = re.compile(r"\b(?:alpha|beta|rc|preview|release[ -]candidate)\d*\b", re.I)
+
+
+def _preview(hit: Hit, query: str) -> bool:
+    if PREVIEW.search(query):
+        return False
+    path = urlsplit(hit.url).path
+    return bool(PREVIEW.search(hit.title) or PREVIEW.search(path))
 
 
 def _dated(hit: Hit, page_date: str | None = None, body: str = "") -> Hit:
@@ -144,6 +152,8 @@ def _previous_index(ordered: list[RankedHit], context: QueryContext, docs: bool,
             continue
         if len(terms.intersection(tokenize(item.hit.title))) < len(terms) / 2:
             continue
+        if _preview(item.hit, context.query):
+            continue
         if named and not _title_version(item.hit, docs):
             continue
         candidate = _edition(item.hit, docs)
@@ -198,7 +208,8 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
         primary = item.trust == 0.95
         named = bool(_title_version(hit, docs) or YEAR.search(hit.title))
         versioned = bool(edition and edition[0] < 1900)
-        return (1, exact, freshness_score(hit, context), relevant, not stale, primary,
+        stable = not versioned or not _preview(hit, query)
+        return (1, exact, freshness_score(hit, context), relevant, not stale, stable, primary,
                 current, coverage, versioned if docs else named, edition, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]

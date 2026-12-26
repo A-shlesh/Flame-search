@@ -470,3 +470,24 @@ def test_explicit_version_cannot_promote_an_unrelated_product():
     other = Hit("https://pine.test/v3/", "Pine data loader v3")
     relevant = Hit("https://fern.test/v4/", "Fern data loader v4")
     assert ordered_urls("Fern data loader version 3", [other, relevant])[0] == relevant.url
+
+
+@pytest.mark.parametrize("label", ["beta", "alpha 2", "RC1", "release candidate", "preview"])
+def test_stable_docs_beat_previews_unless_requested(label):
+    stable = Hit("https://fern.test/v7/", "Fern v7 manual")
+    preview = Hit("https://fern.test/v8/", f"Fern v8 {label} manual")
+    hits = [preview, stable]
+    assert ordered_urls("Fern documentation", hits)[0] == stable.url
+    assert ordered_urls(f"Fern v8 {label} documentation", hits)[0] == preview.url
+
+
+def test_previous_release_skips_a_preview_between_stable_versions():
+    hits = [Hit(f"https://fern.test/{i}/", f"Fern v{v} manual") for i, v in enumerate(["7", "7.5 beta", "8"])]
+    urls = ordered_urls("latest and previous Fern documentation", hits)
+    assert urls[:2] == [hits[2].url, hits[0].url]
+
+
+def test_preview_feature_in_manual_is_not_a_preview_release():
+    old = Hit("https://fern.test/v7/", "Fern v7 print preview")
+    new = Hit("https://fern.test/v8/", "Fern v8 print preview")
+    assert ordered_urls("Fern print preview documentation", [old, new])[0] == new.url
