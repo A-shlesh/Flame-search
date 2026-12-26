@@ -10,7 +10,7 @@ from engine import rerank
 from engine.extract import extract
 from engine.models import EngineError, FetchedPage, Hit, Slice
 from engine.search import search_for_role
-from engine.sections import outline, tidy, whole_tables
+from engine.sections import find, outline, tidy, whole_tables
 
 LONG = "The harbour office keeps a record of every crossing and its weather. " * 12
 
@@ -214,6 +214,39 @@ def test_a_summary_and_a_dissent_come_after_the_opinion(reader):
     ]
     question = "Doe v. Port majority opinion pilot steer vessel licence holding"
     assert rerank.order_slices(case, question)[0].slice_id == "ruling"
+
+
+def test_the_plans_own_price_table_comes_with_its_base_price(reader):
+    head, note = "<h1>Pricing</h1>", "<p>The Harbour paid plan has a minimum charge of $5 per month.</p>"
+    own = "<h2>Harbour</h2><table><tr><th></th><th>Requests</th></tr><tr><td>Standard</td><td>10 million, then $0.30 per million</td></tr></table>"
+    side = "<h2>Lantern logs</h2><table><tr><th></th><th>Harbour paid plan</th></tr><tr><td>Lines</td><td>$0.05 per million</td></tr></table>"
+    fine = f"<h2>Fine print</h2><p>The Harbour paid plan is separate from any other plan. {LONG}</p>"
+    body = f"<title>Harbour pricing</title>{head}{note}{own}{side}{fine}<h2>Billing</h2><p>{LONG * 9}</p>"
+    raw = extract(FetchedPage("https://site.test/page", 200, "text/html", body))
+    question = "Harbour paid plan"
+    first = outline(rerank.score_slices(whole_tables(tidy(raw).slices), question, raw.title), question, raw.title)[0]
+    assert "$5 per month" in first.text and "$0.30 per million" in first.text and "$0.05" not in first.text
+    assert find(raw, first.slice_id) == first
+    assert find(raw, first.slice_id + "+t-0") is None
+
+
+@pytest.mark.parametrize("question, row", [
+    ("Tarn Bridge opening year history", "Opened | 30 June 1894"),
+    ("birth year of the engineer Ada Tarn", "Born | 1815 in Dorn"),
+])
+def test_year_of_an_event_is_found_in_the_facts_table(reader, question, row):
+    rows = ["Tarn | Tarn", "Opened | 30 June 1894", "Born | 1815 in Dorn", *(f"Fact {i} | {'x' * 30}" for i in range(20))]
+    facts = table("Tarn", rows, "Name | Value", top="Tarn")
+    prose = section("p", "Visits", "The history show opens each year on 9 May and closes at night.", "Tarn")
+    assert asked(facts, question, prose).text.split("\n") == ["Name | Value", row]
+
+
+def test_a_setting_comes_with_everything_said_about_it():
+    first = section("s-0123456789", "Settings", "MIN_WAIT (0x01):\nThe shortest wait.\nMAX_SAIL (0x02):\nThe largest sail.")
+    more = section("s-0123456789-2", "Settings", "The initial value is 16.\nOther values are an error.\nMAX_CREW (0x03):\nPeople.")
+    found = asked(more, "MAX_SAIL initial value and error", first)
+    assert found.text == "MAX_SAIL (0x02):\nThe largest sail.\nThe initial value is 16.\nOther values are an error."
+    assert found.slice_id == "s-0123456789~2-3+s-0123456789-2~0-1"
 
 
 # --- the model ---
