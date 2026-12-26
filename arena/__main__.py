@@ -5,15 +5,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fastapi.testclient import TestClient
 
-from engine.config import Settings
+from engine.browser import Browser
 from engine.fetch import Fetcher
+from engine.login import make_authenticator
 from engine.models import CONTRACT
 from engine.server import create_app
+
+from . import cases_extract, cases_fetch, cases_rank
+from .site import LocalSite, Score, make_fetcher, offline_settings
 
 # --- trap pages ---
 
@@ -250,16 +255,29 @@ def _check_blocker_2(client: TestClient, base_url: str) -> tuple[int, int, list[
 
 # --- runner ---
 
+OWNERS: dict[str, str] = {
+    "Blocker 1 (whole page comes back)": "Owner 1",
+    "Blocker 2 (link doesn't back the claim)": "Owner 4",
+    "Blocker 3 (pages give orders)": "Owner 4",
+    "Blocker 4 (locked pages look empty)": "Owner 2",
+    "Blocker 5 (old pages win)": "Owner 3",
+    "Blocker 6 (spam and weak sources)": "Owner 3",
+    "Blocker 7 (charts and tables)": "Owner 1",
+    "Blocker 8 (every lookup takes the slow road)": "Owner 2",
+    "Blocker 9 (same results for everyone)": "Owner 3",
+}
 
-def run_arena() -> dict[str, tuple[int, int, list[str]]]:
+
+def run_arena() -> dict[str, Score]:
+    """Run Owner 4's safety checks (Blockers 2 and 3), keeping existing test hooks green."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ArenaHandler)
     port = server.server_port
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
         base_url = f"http://127.0.0.1:{port}"
         fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", port)}))
-        app = create_app(Settings(), fetcher=fetcher)
+        app = create_app(offline_settings(), fetcher=fetcher)
         with TestClient(app) as client:
             return {
                 "Blocker 2 (link doesn't back the claim)": _check_blocker_2(client, base_url),
@@ -271,14 +289,84 @@ def run_arena() -> dict[str, tuple[int, int, list[str]]]:
         thread.join(timeout=2)
 
 
+def run_all_blockers() -> dict[str, Score]:
+    """Run all 9 blockers against local test sites with no internet or AI key."""
+    safety_server = ThreadingHTTPServer(("127.0.0.1", 0), _ArenaHandler)
+    safety_port = safety_server.server_port
+    safety_thread = threading.Thread(
+        target=safety_server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    safety_thread.start()
+
+    extract_ref: list[str] = []
+    fetch_ref: list[str] = []
+    rank_ref: list[str] = []
+    extract_site = LocalSite(cases_extract.make_handler(lambda: extract_ref[0]))
+    fetch_site = LocalSite(cases_fetch.make_handler(lambda: fetch_ref[0]))
+    rank_site = LocalSite(cases_rank.make_handler(lambda: rank_ref[0]))
+    extract_ref.append(extract_site.url)
+    fetch_ref.append(fetch_site.url)
+    rank_ref.append(rank_site.url)
+
+    renderer = Browser()
+    fetcher = make_fetcher(
+        [safety_port, extract_site.port, fetch_site.port, rank_site.port],
+        renderer=renderer,
+        authenticator=make_authenticator(),
+    )
+    app = create_app(offline_settings(), fetcher=fetcher)
+    try:
+        with TestClient(app) as client:
+            try:
+                return {
+                    "Blocker 1 (whole page comes back)": cases_extract.check_blocker_1(client, extract_site.url),
+                    "Blocker 2 (link doesn't back the claim)": _check_blocker_2(
+                        client, f"http://127.0.0.1:{safety_port}"
+                    ),
+                    "Blocker 3 (pages give orders)": _check_blocker_3(
+                        client, f"http://127.0.0.1:{safety_port}"
+                    ),
+                    "Blocker 4 (locked pages look empty)": cases_fetch.check_blocker_4(client, fetch_site.url),
+                    "Blocker 5 (old pages win)": cases_rank.check_blocker_5(client, rank_site.url),
+                    "Blocker 6 (spam and weak sources)": cases_rank.check_blocker_6(client, rank_site.url),
+                    "Blocker 7 (charts and tables)": cases_extract.check_blocker_7(client, extract_site.url),
+                    "Blocker 8 (every lookup takes the slow road)": cases_fetch.check_blocker_8(
+                        client, fetch_site.url, renderer, fetch_site.requests, fetch_site.port
+                    ),
+                    "Blocker 9 (same results for everyone)": cases_rank.check_blocker_9(client, rank_site.url),
+                }
+            finally:
+                # Close Playwright on the same event loop where TestClient launched it.
+                if renderer.driver is not None:
+                    client.portal.call(renderer.aclose)
+    finally:
+        if renderer.driver is not None:
+            asyncio.run(renderer.aclose())
+        extract_site.close()
+        fetch_site.close()
+        rank_site.close()
+        safety_server.shutdown()
+        safety_server.server_close()
+        safety_thread.join(timeout=2)
+
+
 def main() -> int:
-    scores = run_arena()
+    scores = run_all_blockers()
     all_passed = True
+    total_passed = 0
+    total_cases = 0
+    print(f"{'Blocker':<46} {'Score':>7}  Owner")
+    print("-" * 64)
     for label, (passed, total, failures) in scores.items():
-        print(f"{label}: {passed}/{total}")
+        owner = OWNERS.get(label, "?")
+        total_passed += passed
+        total_cases += total
+        print(f"{label:<46} {f'{passed}/{total}':>7}  {owner}")
         for name in failures:
-            print(f"  FAIL: {name}")
+            print(f"  FAIL ({owner}): {name}")
         all_passed = all_passed and passed == total
+    print("-" * 64)
+    print(f"{'Total':<46} {f'{total_passed}/{total_cases}':>7}")
     return 0 if all_passed else 1
 
 
