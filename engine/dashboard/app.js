@@ -76,7 +76,7 @@ async function post(path,body,signal) {
 }
 function navigate() {
   view=location.hash.slice(1);
-  if (!["search","inspect","watch","verify","history","copycat"].includes(view)) view="search";
+  if (!["search","inspect","watch","verify","history","copycat","timeline"].includes(view)) view="search";
   comparison.hidden=true;
   begin("");
   output.replaceChildren();
@@ -257,6 +257,36 @@ $("#copycat form").onsubmit=async event=>{
       " distinct source"+(source_count===1?"":"s"):"No pages could be compared.";
     groups.forEach((group,i)=>showGroup("Source "+(i+1)+(group.length>1?" · Shared wording":""),group));
     if(uncompared.length) showGroup("Not compared",uncompared);
+  } catch(e){failure(e,signal)}
+};
+
+// --- time machine ---
+function timelineStep(step) {
+  const item=make("li",null,"timeline-step");
+  item.append(make("small",step.date+" · "+step.kind),make("pre",step.sentence));
+  if(step.end_date) item.append(make("p","Until "+step.end_date));
+  return item;
+}
+function showTimeline(result) {
+  const card=make("div",null,"panel detail");
+  card.append(make("small","On "+result.date),make("h2",result.status.replaceAll("_"," ")));
+  if(result.applied) card.append(make("p","Applied rule"),make("pre",result.applied.sentence));
+  else card.append(make("p","No single active rule was identified."));
+  warnings(card,result.warnings);
+  const list=make("ol",null,"timeline-list");
+  for(const step of result.steps) list.append(timelineStep(step));
+  output.append(make("h2","Rule on selected date"),card);
+  if(result.steps.length) output.append(make("h2","Dated timeline"),list);
+}
+$("#timeline form").onsubmit=async event=>{
+  event.preventDefault();
+  const [url,date,question]=event.target.elements;
+  const signal=begin("Checking dated rules.");
+  output.replaceChildren();
+  try {
+    const result=await post("/timeline",{url:url.value,date:date.value,query:question.value.trim()||null},signal);
+    statusLine.textContent="";
+    showTimeline(result);
   } catch(e){failure(e,signal)}
 };
 

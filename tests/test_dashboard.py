@@ -68,7 +68,7 @@ def dashboard(call):
 def test_dashboard_narrow_menu(dashboard):
     expect(dashboard.get_by_text("CAPS_Lock")).to_be_visible()
     links = dashboard.locator("nav a")
-    expect(links).to_have_count(6)
+    expect(links).to_have_count(7)
     for width in (320, 501, 800, 820):
         dashboard.set_viewport_size({"width": width, "height": 740})
         assert links.evaluate_all("""links => links.every(link =>
@@ -80,8 +80,9 @@ def test_dashboard_tokens_and_plain_text(dashboard, site, monkeypatch):
     text = "&lt;img src=x&gt; A sample paragraph for the local reader."
     monkeypatch.setattr(Site, "do_GET", lambda handler: handler.reply(f"<main><p>{text}</p></main>"))
     dashboard.locator('nav a[href="#inspect"]').click()
-    dashboard.get_by_label("Page URL").fill(site.url + "/sample")
-    dashboard.get_by_role("button", name="Inspect page").click()
+    form = dashboard.locator("#inspect form")
+    form.get_by_label("Page URL").fill(site.url + "/sample")
+    form.get_by_role("button", name="Inspect page").click()
     expect(dashboard.locator("pre")).to_contain_text("<img src=x>")
     expect(dashboard.locator("#output img")).to_have_count(0)
     comparison = dashboard.get_by_role("region", name="Token comparison")
@@ -107,3 +108,23 @@ def test_dashboard_copycat(dashboard, site, monkeypatch):
     expect(dashboard.get_by_role("status")).to_contain_text("2 pages compared · 1 distinct source")
     expect(dashboard.locator("#output p")).to_have_text(urls)
     expect(dashboard.locator("#output h2")).to_have_text(["Source 1 · Shared wording", "Not compared"])
+
+
+# --- time machine ---
+
+
+def test_dashboard_timeline(dashboard, site, monkeypatch):
+    def serve(handler):
+        handler.reply("<main><p>The storage rule is effective from 2024-01-01.</p>"
+                      "<p>The storage rule was amended on 2025-01-01.</p></main>")
+
+    monkeypatch.setattr(Site, "do_GET", serve)
+    dashboard.locator('nav a[href="#timeline"]').click()
+    form = dashboard.locator("#timeline form")
+    form.get_by_label("Page URL").fill(site.url + "/rules")
+    form.get_by_label("Date", exact=True).fill("2024-06-01")
+    form.get_by_label("Question", exact=True).fill("storage")
+    form.get_by_role("button", name="Check date").click()
+    expect(dashboard.locator("#output h2")).to_have_text(["Rule on selected date", "active", "Dated timeline"])
+    expect(dashboard.locator("#output .detail pre")).to_have_text("The storage rule is effective from 2024-01-01.")
+    expect(dashboard.locator(".timeline-step")).to_have_count(2)
