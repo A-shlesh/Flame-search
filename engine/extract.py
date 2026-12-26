@@ -4,6 +4,7 @@
 
 A slice ID depends only on the page (kind, heading path, position among equal paths),
 never on the query, so /open can rebuild it after a restart.
+Clutter is left out of slices but kept in doc.hidden_text, so safety checks still see it.
 Hooks: add an entry to EXTRACTORS for a new content type (PDF, chart data).
 """
 
@@ -13,6 +14,7 @@ import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from urllib.parse import unquote, urlsplit
 
@@ -20,29 +22,59 @@ from selectolax.lexbor import LexborHTMLParser
 
 from .models import Document, EngineError, FetchedPage, Slice
 
-MAX_SLICE_CHARS = 4000
-MAX_HEADING_CHARS = 200
+# --- sizes ---
 
-SKIP = {
-    "script", "style", "noscript", "template", "svg", "nav", "button", "select", "iframe",
-    "head", "title", "object", "canvas", "audio", "video", "textarea", "datalist", "-comment",
-}  # fmt: skip
-BLOCK = {  # everything else is inline, as in a browser
-    "address", "article", "aside", "blockquote", "body", "caption", "center", "dd", "details",
-    "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1",
-    "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "legend", "li", "main", "menu",
-    "ol", "optgroup", "option", "p", "pre", "search", "section", "summary", "table", "tbody",
-    "td", "tfoot", "th", "thead", "tr", "ul",
-}  # fmt: skip
-HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-ASIDES = {"footer", "aside"}  # their text does not belong to the heading above them
-HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
-BREAK = "\0"  # stands for <br> until text is collapsed; HTML text can't contain it
+SLICE_CHARS = 1200  # aim for about 300 tokens
+ITEM_CHARS = 4000  # a longer list item or quote may be split between its paragraphs
+MAX_CHARS = 40_000  # nothing may be longer, so /open always fits its limit
+MAX_HEADING_CHARS = 200
+TITLE_CHARS = 60
 
 
 def count_tokens(text: str) -> int:
     """Estimate: about four UTF-8 bytes per token. Swap in a real tokenizer here."""
     return (len(text.encode("utf-8")) + 3) // 4
+
+
+# --- what counts as clutter ---
+
+SILENT = {
+    "script", "style", "template", "svg", "iframe", "head", "title", "object", "canvas",
+    "audio", "video", "datalist", "-comment",
+}  # fmt: skip
+CONTROLS = {"button", "select", "textarea", "noscript"}
+SKIP_LINK = re.compile(r"(?:skip|jump) to\b", re.I)
+EDIT_LINK = re.compile(r"\[\s*edit\s*\]", re.I)
+COPYRIGHT = re.compile(r"^(?:©|\(c\)|copyright\b)", re.I)
+COOKIE_BOX = re.compile(r"cookie|consent|gdpr", re.I)
+COOKIE_TEXT = re.compile(
+    r"\buses? (?:\w+ ){0,4}cookies|\bcookie (?:policy|settings|preferences|notice)"
+    r"|\b(?:accept|reject|allow) (?:all )?(?:\w+ )?cookies",
+    re.I,
+)
+# These change what a page means, so they stay wherever they are.
+NOTICE = re.compile(
+    r"\b(?:out ?dated|out of date|obsolete|superseded|replaced|archived?|deprecated|suspended"
+    r"|suspension|withdrawn|repealed|revoked|amended|no longer|not current|corrections?|corrected"
+    r"|errat(?:um|a)|retract(?:ed|ion)|recall(?:ed|s)?|expired|discontinued|cancell?ed|postponed"
+    r"|(?:old|older|newer|latest|current|previous) version|draft)\b"
+    r"|\b(?:log|sign)(?:ged|ned)?[ -]?in (?:to|for|and|before)\b"
+    r"|\b(?:please|must|need to) (?:be )?(?:log|sign)(?:ged|ned)?[ -]?in\b",
+    re.I,
+)
+
+# --- reading nodes ---
+
+BLOCK = {  # everything else is inline, as in a browser
+    "address", "article", "aside", "blockquote", "body", "caption", "center", "dd", "details",
+    "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1",
+    "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "legend", "li", "main", "menu",
+    "nav", "ol", "optgroup", "option", "p", "pre", "search", "section", "summary", "table",
+    "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+}  # fmt: skip
+HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+BREAK = "\0"  # stands for <br> until text is collapsed; HTML text can't contain it
 
 
 def _collapse(raw: str) -> str:
@@ -51,11 +83,29 @@ def _collapse(raw: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _one_line(raw: str) -> str:
+    return " ".join(raw.replace(BREAK, " ").split())
+
+
 def _is_hidden(node) -> bool:
     attrs = node.attributes
     if "hidden" in attrs and (attrs["hidden"] or "").lower() != "until-found":
         return True
     return bool(HIDDEN_STYLE.search(attrs.get("style") or ""))
+
+
+def _is_menu(node) -> bool:
+    attrs = node.attributes
+    if node.tag == "nav" or (attrs.get("role") or "").lower() == "navigation":
+        return True
+    if node.tag not in BLOCK or not COOKIE_BOX.search(
+        f"{attrs.get('id') or ''} {attrs.get('class') or ''}"
+    ):
+        return False
+    if node.css_first("h1, main, article") is not None:
+        return False
+    text = node.text(separator=" ")
+    return len(text) < 3000 and bool(COOKIE_TEXT.search(text))
 
 
 def _children(node) -> list:
@@ -67,102 +117,259 @@ def _children(node) -> list:
     return found
 
 
-def _skip(node) -> bool:
-    return node.tag in SKIP or (node.attributes.get("role") or "").lower() == "navigation"
-
-
-def _text(node) -> str:
-    """Visible text of a node on one line."""
+def _raw_text(node, removed: list[str], gap: str = " ", controls: bool = False) -> str:
+    """Visible text of a node, with `gap` between its blocks. Other text goes to `removed`."""
     parts: list[str] = []
     stack = _children(node)[::-1]
     while stack:
         item = stack.pop()
-        if isinstance(item, str):
-            parts.append(item)
+        if isinstance(item, str) or item.tag == "br":
+            if parts and not parts[-1].endswith(gap):
+                parts.append(gap)
         elif item.tag == "-text":
             parts.append(item.text_content or "")
-        elif item.tag == "br":
-            parts.append(" ")
-        elif not _skip(item) and not _is_hidden(item):
-            if item.tag in BLOCK:
-                parts.append(" ")
-                stack.append(" ")
-            stack.extend(_children(item)[::-1])
-    return " ".join("".join(parts).split())
+        elif item.tag in SILENT:
+            continue
+        elif _is_hidden(item) or _is_menu(item) or (item.tag in CONTROLS and not controls):
+            removed.append(item.text(separator=" "))
+        else:
+            children = _children(item)[::-1]
+            stack.extend([gap, *children, gap] if item.tag in BLOCK else children)
+    return "".join(parts)
 
 
-# --- slices ---------------------------------------------------------------------------
+# --- splitting text ---
+
+QUOTED = re.compile(r"\"[^\"]{1,1000}\"|“[^”]{1,1000}”|«[^»]{1,1000}»")
+OPENING_QUOTES = ("\"", "“", "«")
+SENTENCE_END = re.compile(r"(\S{0,12})[.!?][\"'”’)\]]*\s+(?=[^a-z\s])|[。！？]")
+ABBREVIATIONS = set(
+    "vs no nos cir inc co corp ltd mr mrs ms dr prof sec art fig etc al ch dept app supp".split()
+)
+
+
+@dataclass(frozen=True)
+class _Block:
+    text: str
+    whole: bool = False  # never cut inside: list items, quotes, code, table rows
+    joined: bool = False  # stays with the block before it
+    link_chars: int = 0
+
+
+def _sentence_ends(text: str) -> list[int]:
+    ends = []
+    for match in SENTENCE_END.finditer(text):
+        word = (match.group(1) or "").lower().lstrip("(\"“")
+        is_short = 0 < len(word) <= 2 and word.isalpha()
+        if not (is_short or "." in word or word in ABBREVIATIONS):
+            ends.append(match.end())
+    return ends
+
+
+def _split_text(text: str) -> list[str]:
+    """Cut long text at sentence ends. Only text without any is cut at line ends or spaces."""
+    pieces = _cut(text, _sentence_ends(text)) if len(text) > SLICE_CHARS else [text]
+    for gap in (r"\n", r"\s"):
+        shorter = []
+        for piece in pieces:
+            ends = [match.end() for match in re.finditer(gap, piece)]
+            shorter.extend(_cut(piece, ends) if len(piece) > ITEM_CHARS else [piece])
+        pieces = shorter
+    return [part for piece in pieces for part in _chop(piece)]
+
+
+def _cut(text: str, ends: list[int]) -> list[str]:
+    """Cut at the given places into parts of about SLICE_CHARS, never inside a quote."""
+    quotes = [match.span() for match in QUOTED.finditer(text)]
+    parts, start, last, quote = [], 0, 0, 0
+    for end in [*ends, len(text)]:
+        while quote < len(quotes) and quotes[quote][1] < end:
+            quote += 1
+        if quote < len(quotes) and quotes[quote][0] <= end < quotes[quote][1]:
+            continue
+        if end - start > SLICE_CHARS and last > start:
+            parts.append(text[start:last])
+            start = last
+        last = end
+    parts.append(text[start:])
+    return [part.rstrip() for part in parts if part.strip()]
+
+
+def _chop(text: str) -> list[str]:
+    """Last resort for text over the hard limit: cut at a line end or a space."""
+    parts = []
+    while len(text) > MAX_CHARS:
+        cut = max(text.rfind("\n", 0, MAX_CHARS), text.rfind(" ", 0, MAX_CHARS)) + 1
+        parts.append(text[: cut or MAX_CHARS].rstrip())
+        text = text[cut or MAX_CHARS :]
+    return [*parts, text]
+
+
+def _units(blocks: list[_Block], joiner: str) -> list[str]:
+    """Pieces that must each stay in one slice. A quote stays with what introduces it."""
+    units: list[str] = []
+    before = ""
+    for block in blocks:
+        first, *rest = _chop(block.text) if block.whole else _split_text(block.text)
+        is_quote = first.startswith(OPENING_QUOTES) and not before.startswith(OPENING_QUOTES)
+        joined = block.joined or is_quote or before.endswith(":")
+        if units and joined and len(units[-1]) + len(first) < MAX_CHARS:
+            units[-1] += joiner + first
+        else:
+            units.append(first)
+        units.extend(rest)
+        before = block.text
+    return units
+
+
+def _pack(units: list[str], joiner: str, header: str = "") -> list[str]:
+    """Join units into parts of about SLICE_CHARS. `header` is repeated in each part."""
+    parts: list[list[str]] = []
+    size = 0
+    for unit in units:
+        if not parts or size + len(unit) > SLICE_CHARS:
+            parts.append([header] if header else [])
+            size = len(header)
+        parts[-1].append(unit)
+        size += len(unit) + len(joiner)
+    return [joiner.join(part) for part in parts]
+
+
+# --- headings written as plain text ---
+
+NAMED_LEVELS = {
+    "title": 1, "book": 1, "part": 2, "schedule": 2, "appendix": 2, "chapter": 3, "article": 4,
+    "section": 5, "sec.": 5, "§": 5, "§§": 5,
+}  # fmt: skip
+NAMED = re.compile(
+    r"((?i:title|book|part|schedule|appendix|chapter|article|section|sec\.|§§?))"
+    r"\s*(?:\d|[IVXLC]+\b)"
+)
+NUMBERED = re.compile(r"(\d{1,3}(?:\.\d{1,3})*)(?:\.|(?<=\.\d)|(?<=\.\d\d))\s+[^\W\d_]")
+NUMBERED_NAME = re.compile(r"[A-Z]\w+ No\. \d+$")  # "Circular No. 7"
+ROMAN = re.compile(r"[IVXLC]{1,6}\.\s+\S")
+NUMBERED_PARAGRAPH = re.compile(
+    r"(§§?\s?\d[\w.()-]*|¶\s?\d+|\[\d{1,3}\]|\(?\d{1,3}(?:\.\d+)*[.)])\s+\S"
+)
+PARAGRAPH_LEVEL = 9
+
+
+def _heading_line(line: str) -> tuple[int, str] | None:
+    """(level, text) if a short line reads like "Article 5", "2.1. Scope" or "IV. Costs"."""
+    if len(line) > 100 or "\n" in line:
+        return None
+    if named := NAMED.match(line):
+        return NAMED_LEVELS[named.group(1).lower()], line
+    if line.endswith((".", ",", ";", ":", "!", "?")):
+        return None
+    if NUMBERED_NAME.match(line):
+        return 3, line
+    if ROMAN.match(line):
+        return 4, line
+    if numbered := NUMBERED.match(line):
+        return min(6 + numbered.group(1).count("."), PARAGRAPH_LEVEL - 1), line
+    return None
+
+
+def _paragraph_number(text: str) -> str | None:
+    """The number of a numbered paragraph, such as "12." in a judgment."""
+    found = NUMBERED_PARAGRAPH.match(text.lstrip()) if len(text) >= 150 else None
+    return found.group(1) if found else None
+
+
+# --- building slices ---
+
+
+def _first_words(text: str) -> str:
+    line = " ".join(text[: TITLE_CHARS * 4].split())
+    return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS].rsplit(" ", 1)[0] + "…"
 
 
 class _Builder:
-    def __init__(self, page_title: str):
-        self.page_title = page_title[:MAX_HEADING_CHARS]
+    """Collects headings and blocks in page order and turns them into slices."""
+
+    def __init__(self, page_title: str, joiner: str = "\n"):
         self.slices: list[Slice] = []
+        self.headings: list[tuple[int, str]] = []
+        self.minor = False  # what follows is probably not the page's main content
+        self._page_title = page_title[:MAX_HEADING_CHARS]
+        self._joiner = joiner
+        self._blocks: list[_Block] = []
+        self._bare = False  # the last heading has no text of its own yet
+        self._loose: list[str] = []  # headings that never got any text
+        self._loose_path: tuple[str, ...] = ()
         self._seen: Counter = Counter()
 
-    def path(self, headings: list[tuple[int, str]]) -> tuple[str, ...]:
-        path = tuple(text for _, text in headings)
-        if any(level == 1 for level, _ in headings) or not self.page_title:
-            return path
-        return (self.page_title, *path)
+    def heading(self, level: int, text: str) -> None:
+        if self._bare and self.headings[-1][0] >= level:
+            self._keep_bare_heading()
+        else:
+            self.flush()
+        self.headings = [item for item in self.headings if item[0] < level]
+        self.headings.append((level, text[:MAX_HEADING_CHARS]))
+        self._bare = True
 
-    def add(self, kind: str, path: tuple[str, ...], title: str, parts: list[str]) -> None:
-        identity = "\0".join((kind, *path, title))
+    def block(self, block: _Block) -> None:
+        self._blocks.append(block)
+        self._bare = False
+
+    def table(self, caption: str, lines: list[str], header: str) -> None:
+        path = self._path()
+        name = caption or (self.headings[-1][1] if self.headings else "")
+        parts = _pack([piece for line in lines for piece in _chop(line)], "\n", header)
+        self._add("table", (*path, caption) if caption else path, name, parts, self.minor)
+        self._bare = False
+
+    def flush(self) -> None:
+        """End the current section."""
+        if self._loose:
+            self._add("section", self._loose_path, "", _pack(self._loose, "\n"), self.minor)
+            self._loose = []
+        if self._blocks:
+            length = sum(len(block.text) for block in self._blocks)
+            mostly_links = sum(block.link_chars for block in self._blocks) > 0.6 * length
+            name = self.headings[-1][1] if self.headings else ""
+            parts = _pack(_units(self._blocks, self._joiner), self._joiner)
+            self._add("section", self._path(), name, parts, self.minor or mostly_links)
+            self._blocks = []
+
+    def close(self) -> None:
+        """End the current section and forget its headings."""
+        if self._bare:
+            self._keep_bare_heading()
+        self.flush()
+        self.headings = []
+
+    def _path(self) -> tuple[str, ...]:
+        path = tuple(text for _, text in self.headings)
+        if not self._page_title or any(level == 1 for level, _ in self.headings):
+            return path
+        return (self._page_title, *path)
+
+    def _keep_bare_heading(self) -> None:
+        """A heading without text would vanish, so keep it as a line under its parent."""
+        _, text = self.headings.pop()
+        self._bare = False
+        if self._loose and self._path() != self._loose_path:
+            self.flush()
+        self._loose_path = self._path()
+        self._loose.append(text)
+
+    def _add(self, kind: str, path: tuple, name: str, parts: list[str], minor: bool) -> None:
+        identity = "\0".join((kind, *path))
         self._seen[identity] += 1
         digest = hashlib.sha256(f"{identity}\0{self._seen[identity]}".encode()).hexdigest()[:10]
-        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-")
-        base = "-".join(filter(None, (kind, slug, digest)))
         for number, text in enumerate(parts, 1):
-            split = len(parts) > 1
-            self.slices.append(
-                Slice(
-                    slice_id=f"{base}-p{number}" if number > 1 else base,
-                    kind=kind,
-                    title=f"{title} (part {number} of {len(parts)})" if split else title,
-                    path=path,
-                    text=text,
-                )
-            )
-
-    def add_section(self, headings: list[tuple[int, str]], blocks: list[str]) -> None:
-        if blocks:
-            path = self.path(headings)
-            self.add("section", path, path[-1] if path else "Page", _pack(blocks, "\n"))
+            title = name[:MAX_HEADING_CHARS]
+            if not name:
+                title = _first_words(text)
+            elif len(parts) > 1:
+                title = f"{_first_words(name)}: {_first_words(text)}"
+            slice_id = f"{kind[0]}-{digest}" + (f"-{number}" if number > 1 else "")
+            self.slices.append(Slice(slice_id, kind, title, path, text, minor))
 
 
-def _split_long(text: str) -> list[str]:
-    """Cut a very long block at a sentence end, or else at white space."""
-    parts = []
-    while len(text) > MAX_SLICE_CHARS:
-        window = text[:MAX_SLICE_CHARS]
-        ends = [m.end() for m in re.finditer(r"[.!?][\"')\]]*\s", window)]
-        cut = ends[-1] if ends and ends[-1] > MAX_SLICE_CHARS // 3 else 0
-        cut = cut or max(window.rfind(" "), window.rfind("\n")) + 1 or MAX_SLICE_CHARS
-        parts.append(text[:cut].rstrip())
-        text = text[cut:].lstrip()
-    if text:
-        parts.append(text)
-    return parts
-
-
-def _pack(blocks: list[str], joiner: str, header: str = "") -> list[str]:
-    """Join blocks into parts under the size limit. `header` is repeated in each part."""
-    parts: list[str] = []
-    current: list[str] = []
-    size = 0
-    room = max(MAX_SLICE_CHARS - len(header), MAX_SLICE_CHARS // 2)
-    for block in (piece for item in blocks for piece in _split_long(item)):
-        if current and size + len(block) > room:
-            parts.append(joiner.join(current))
-            current, size = [], 0
-        current.append(block)
-        size += len(block) + len(joiner)
-    if current:
-        parts.append(joiner.join(current))
-    return [f"{header}{joiner}{part}" for part in parts] if header else parts
-
-
-# --- tables ---------------------------------------------------------------------------
+# --- tables ---
 
 
 def _span(cell, name: str) -> int:
@@ -172,20 +379,24 @@ def _span(cell, name: str) -> int:
         return 1
 
 
-def _table(node) -> tuple[str, list[list[str]], bool] | None:
+def _table(node, removed: list[str]) -> tuple[str, list[list[str]], bool] | None:
     """(caption, rows, first row is a header), or None for tables used only as layout."""
-    caption, rows = "", []
+    caption, rows, dropped = "", [], []
     header_first = False
     carried: dict[int, tuple[int, str]] = {}  # column -> (rows left, text) from rowspan
     stack = _children(node)[::-1]
     while stack:
         item = stack.pop()
         if item.tag == "caption":
-            caption = _text(item)[:MAX_HEADING_CHARS]
+            caption = _one_line(_raw_text(item, dropped))[:MAX_HEADING_CHARS]
         elif item.tag in ("thead", "tbody", "tfoot"):
             stack.extend(_children(item)[::-1])
-        elif item.tag == "tr" and not _is_hidden(item):
-            cells = [c for c in _children(item) if c.tag in ("td", "th") and not _is_hidden(c)]
+        elif item.tag == "tr" and _is_hidden(item):
+            dropped.append(item.text(separator=" "))
+        elif item.tag == "tr":
+            cells = [c for c in _children(item) if c.tag in ("td", "th")]
+            dropped.extend(c.text(separator=" ") for c in cells if _is_hidden(c))
+            cells = [c for c in cells if not _is_hidden(c)]
             row: list[str] = []
 
             def take_carried():
@@ -199,7 +410,7 @@ def _table(node) -> tuple[str, list[list[str]], bool] | None:
                 if cell.css_first("table, h1, h2, h3") is not None:
                     return None
                 take_carried()
-                text, down = _text(cell), _span(cell, "rowspan")
+                text, down = _one_line(_raw_text(cell, dropped)), _span(cell, "rowspan")
                 for _ in range(_span(cell, "colspan")):
                     if down > 1:
                         carried[len(row)] = (down - 1, text)
@@ -211,10 +422,183 @@ def _table(node) -> tuple[str, list[list[str]], bool] | None:
                 rows.append(row)
     if len(rows) < 2 or max(map(len, rows)) < 2:
         return None
+    removed.extend(dropped)
     return caption, rows, header_first
 
 
-# --- pages ----------------------------------------------------------------------------
+# --- HTML pages ---
+
+
+def _region(node) -> str | None:
+    """The part of the page a node starts, if any."""
+    role = (node.attributes.get("role") or "").lower()
+    if node.tag == "main" or role == "main":
+        return "main"
+    if node.tag == "footer" or role == "contentinfo":
+        return "footer"
+    if node.tag == "aside" or role == "complementary":
+        return "aside"
+    return "menu" if _is_menu(node) else None
+
+
+class _HtmlReader:
+    """Walks a page once, sending text to the builder and clutter to `removed`."""
+
+    def __init__(self, builder: _Builder, has_main: bool):
+        self.builder = builder
+        self.removed: list[str] = []
+        self._raw: list[str] = []  # text of the block being read
+        self._link_chars = 0
+        self._link_depth = 0
+        self._language_link = False
+        self._regions: list[str] = ["outside" if has_main else "main"]
+        self._saved: list[tuple[list, bool]] = []
+        self._holders: list[list] = []  # open list items, quotes and definitions: [tag, chars]
+        builder.minor = has_main
+
+    def read(self, body) -> None:
+        # An explicit stack, because pages can nest deeper than Python can recurse.
+        stack = [(child, False, None) for child in _children(body)[::-1]]
+        while stack:
+            node, leaving, region = stack.pop()
+            if leaving:
+                self._leave(node, region)
+            elif self._enter(node):
+                region = _region(node)
+                self._open(node, region)
+                stack.append((node, True, region))
+                stack.extend((child, False, None) for child in _children(node)[::-1])
+        self._end_block()
+        self.builder.close()
+
+    def _enter(self, node) -> bool:
+        """Handle a node. True if its children should be read too."""
+        tag = node.tag
+        if tag == "-text":
+            text = node.text_content or ""
+            self._raw.append(text)
+            self._link_chars += len(text.strip()) if self._link_depth else 0
+        elif tag == "br":
+            self._raw.append(BREAK)
+        elif tag in SILENT:
+            pass
+        elif _is_hidden(node):
+            self.removed.append(node.text(separator=" "))
+        elif tag in CONTROLS:
+            self._control(node)
+        elif tag == "a" and self._is_skip_link(node):
+            self.removed.append(node.text(separator=" "))
+        elif tag in HEADINGS and self._regions[-1] != "menu":
+            self._heading(node)
+        elif tag == "pre":
+            self._end_block()
+            text = _raw_text(node, self.removed, gap="\n").strip("\n")
+            if text.strip():
+                self._send(_Block(text, whole=True, joined=True))
+        else:
+            return tag != "table" or not self._table(node)
+        return False
+
+    def _open(self, node, region: str | None) -> None:
+        if node.tag in BLOCK:
+            self._end_block()
+        if node.tag == "a":
+            self._link_depth += 1
+            self._language_link = "hreflang" in node.attributes
+        if node.tag in ("li", "blockquote", "dd"):
+            self._holders.append([node.tag, 0])
+        if region:
+            self._end_block()
+            self._regions.append("menu" if self._regions[-1] == "menu" else region)
+            self._saved.append((self.builder.headings, self.builder.minor))
+            if region != "menu":
+                self.builder.flush()
+                self.builder.minor = region != "main"
+            if region in ("footer", "aside"):
+                self.builder.headings = []
+
+    def _leave(self, node, region: str | None) -> None:
+        if node.tag in BLOCK:
+            self._end_block()
+        if node.tag == "a":
+            self._link_depth -= 1
+        if region:
+            self._end_block()
+            self._regions.pop()
+            headings, minor = self._saved.pop()
+            if region != "menu":
+                self.builder.close()
+                self.builder.minor = minor
+                self.builder.headings = [] if region == "main" else headings
+        if node.tag in ("li", "blockquote", "dd"):
+            self._holders.pop()
+
+    def _end_block(self) -> None:
+        text = _collapse("".join(self._raw))
+        if text:
+            links = min(self._link_chars, len(text))
+            if self._is_clutter(text, links):
+                self.removed.append(text)
+            else:
+                self._paragraph(text, links)
+        self._raw.clear()
+        self._link_chars = 0
+
+    def _is_clutter(self, text: str, link_chars: int) -> bool:
+        if EDIT_LINK.fullmatch(text):
+            return True
+        if NOTICE.search(text):
+            return False
+        only_links = link_chars > 0.8 * len(text)
+        if self._regions[-1] == "menu" or (only_links and self._language_link and len(text) < 40):
+            return True
+        return self._regions[-1] == "footer" and (only_links or bool(COPYRIGHT.match(text)))
+
+    def _paragraph(self, text: str, link_chars: int) -> None:
+        if not self._holders:
+            if heading := _heading_line(text):
+                self.builder.heading(10 + heading[0], heading[1])  # below any <h1> to <h6>
+                return
+            if number := _paragraph_number(text):
+                self.builder.heading(10 + PARAGRAPH_LEVEL, number)
+            self.builder.block(_Block(text, link_chars=link_chars))
+            return
+        tag, chars = self._holders[-1]
+        joined = chars < ITEM_CHARS and (tag == "blockquote" or (chars == 0) == (tag == "dd"))
+        self._send(_Block(text, whole=tag != "dd", joined=joined, link_chars=link_chars))
+
+    def _send(self, block: _Block) -> None:
+        self.builder.block(block)
+        if self._holders:
+            self._holders[-1][1] += len(block.text)
+
+    def _control(self, node) -> None:
+        text = _one_line(node.text(separator=" "))
+        if node.tag == "button" and NOTICE.search(text):
+            self._raw.append(f" {text} ")
+        else:
+            self.removed.append(text)
+
+    def _is_skip_link(self, node) -> bool:
+        target = node.attributes.get("href") or ""
+        return target.startswith("#") and bool(SKIP_LINK.match(_one_line(node.text())))
+
+    def _heading(self, node) -> None:
+        self._end_block()
+        # Accordions put the question in a button, so buttons count here.
+        text = _one_line(_raw_text(node, self.removed, controls=True)).rstrip("¶# ")
+        if text:
+            self.builder.heading(int(node.tag[1]), text)
+
+    def _table(self, node) -> bool:
+        if self._regions[-1] == "menu" or (table := _table(node, self.removed)) is None:
+            return False
+        self._end_block()
+        caption, rows, header_first = table
+        lines = [" | ".join(row) for row in rows]
+        header = lines.pop(0) if header_first and len(lines[0]) < SLICE_CHARS // 2 else ""
+        self.builder.table(caption, lines, header)
+        return True
 
 
 def _extract_html(page: FetchedPage) -> Document:
@@ -222,78 +606,13 @@ def _extract_html(page: FetchedPage) -> Document:
     title_node = tree.css_first("title")
     title = " ".join(title_node.text().split()) if title_node else ""
     title = title or urlsplit(page.url).hostname or ""
+    main = tree.css_first("main, [role=main]")
+    has_main = main is not None and len(_one_line(main.text(separator=" "))) >= 200
     builder = _Builder(title)
-    hidden: list[str] = []
-    headings: list[tuple[int, str]] = []
-    saved: list[list[tuple[int, str]]] = []
-    raw: list[str] = []  # inline text of the block being read
-    blocks: list[str] = []  # finished blocks of the section being read
-
-    def end_block():
-        text = _collapse("".join(raw))
-        raw.clear()
-        if text:
-            blocks.append(text)
-
-    def end_section():
-        end_block()
-        builder.add_section(headings, blocks)
-        blocks.clear()
-
-    # An explicit stack, because pages can nest deeper than Python can recurse.
-    stack = [(child, False) for child in _children(tree.body)[::-1]] if tree.body else []
-    while stack:
-        node, leaving = stack.pop()
-        tag = node.tag
-        if leaving:
-            if tag in ASIDES:
-                end_section()
-                headings = saved.pop()
-            else:
-                end_block()
-            continue
-        if tag == "-text":
-            raw.append(node.text_content or "")
-            continue
-        if _skip(node):
-            continue
-        if _is_hidden(node):
-            hidden.append(node.text(separator=" "))
-            continue
-        if tag == "br":
-            raw.append(BREAK)
-        elif tag in HEADINGS:
-            text = _text(node).rstrip("¶# ")[:MAX_HEADING_CHARS]  # drop permalink marks
-            if text:
-                end_section()
-                level = int(tag[1])
-                headings = [item for item in headings if item[0] < level] + [(level, text)]
-        elif tag == "pre":
-            end_block()
-            text = (node.text() or "").strip("\n")
-            if text.strip():
-                blocks.append(text)
-        elif tag == "table" and (table := _table(node)):
-            end_block()
-            caption, rows, header_first = table
-            lines = [" | ".join(row) for row in rows]
-            header = lines.pop(0) if header_first and len(lines[0]) < MAX_SLICE_CHARS // 2 else ""
-            path = builder.path(headings)
-            name = caption or (path[-1] if path else "Table")
-            full = (*path, caption) if caption else path
-            builder.add("table", full, name, _pack(lines, "\n", header))
-        else:
-            if tag in ASIDES:
-                end_section()
-                saved.append(headings)
-                headings = []
-            elif tag in BLOCK:
-                end_block()
-            if tag in BLOCK:
-                stack.append((node, True))
-            stack.extend((child, False) for child in _children(node)[::-1])
-    end_section()
-
+    reader = _HtmlReader(builder, has_main)
+    if tree.body:
+        reader.read(tree.body)
+    removed = (_one_line(text) for text in reader.removed)
     return Document(
         url=page.url,
         status=page.status,
@@ -302,19 +621,36 @@ def _extract_html(page: FetchedPage) -> Document:
         slices=tuple(builder.slices),
         truncated=page.truncated,
         has_password_field=tree.css_first("input[type=password]") is not None,
-        hidden_text=" ".join(" ".join(hidden).split()),
+        hidden_text="\n".join(text for text in removed if text),
     )
+
+
+# --- plain text ---
+
+
+def _plain_heading(line: str) -> tuple[int, str] | None:
+    if marked := re.match(r"(#{1,6})\s+(\S.*)$", line):  # Markdown
+        return len(marked.group(1)), marked.group(2)
+    if line.isupper() and 4 <= len(line) <= 80 and "\n" not in line:
+        return _heading_line(line) or (5, line)
+    return _heading_line(line)
 
 
 def _extract_text(page: FetchedPage) -> Document:
     parts = urlsplit(page.url)
     title = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]) or parts.hostname or ""
-    builder = _Builder(title)
-    blocks = [b.strip("\n") for b in re.split(r"\n\s*\n", page.text.replace("\r\n", "\n"))]
-    path = builder.path([])
-    parts_ = _pack([b for b in blocks if b.strip()], "\n\n")
-    if parts_:
-        builder.add("section", path, title or "Page", parts_)
+    builder = _Builder(title, joiner="\n\n")
+    for paragraph in re.split(r"\n\s*?\n", page.text.replace("\r\n", "\n")):
+        text = paragraph.strip("\n").rstrip()
+        if not text.strip():
+            continue
+        if heading := _plain_heading(text.strip()):
+            builder.heading(*heading)
+            continue
+        if number := _paragraph_number(text):
+            builder.heading(PARAGRAPH_LEVEL, number)
+        builder.block(_Block(text))
+    builder.close()
     return Document(
         page.url, page.status, title, None, tuple(builder.slices), truncated=page.truncated
     )
@@ -338,7 +674,7 @@ def extract(page: FetchedPage) -> Document:
     return extractor(page)
 
 
-# --- dates ----------------------------------------------------------------------------
+# --- dates ---
 
 _MONTHS = {
     name: number
