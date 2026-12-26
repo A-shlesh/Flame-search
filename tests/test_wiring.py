@@ -181,9 +181,9 @@ def test_find_sends_the_account_only_to_its_own_site(make_client, site, monkeypa
     sent = []
     original = Fetcher.fetch
 
-    async def spy(self, url, account=None):
+    async def spy(self, url, account=None, seconds=None):
         sent.append((url, account is not None))
-        return await original(self, url, account)
+        return await original(self, url, account, seconds)
 
     monkeypatch.setattr(Fetcher, "fetch", spy)
 

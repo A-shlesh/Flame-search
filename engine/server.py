@@ -244,7 +244,7 @@ def create_app(
         """
         seconds = settings.time_budget_s if seconds is None else seconds
         deadline = time.monotonic() + seconds - min(1.5, seconds / 6)  # time left to reply
-        page = await fetcher.fetch(url, account)
+        page = await fetcher.fetch(url, account, deadline - time.monotonic())
         if page.status in (403, 429, 451, 503):
             raise EngineError("blocked", f"The site refused the request (HTTP {page.status}).")
         if page.status >= 400 and page.status not in (401, 404, 410):
