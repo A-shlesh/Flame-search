@@ -16,7 +16,6 @@ function action(text, fn, cls) {
 // Local line art. API text is always inserted through textContent.
 const paths = {
   copy:"M8 8h13v13H8z M16 5V3H3v13h2",
-  layers:"M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
   search:"M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M16 16l6 6",
   clock:"M22 12a10 10 0 1 1-10-10 10 10 0 0 1 10 10 M12 6v6l4 2",
   scan:"M3 9V3h6 M15 3h6v6 M3 15v6h6 M21 15v6h-6 M7 9h10 M7 13h10 M7 17h5",
@@ -42,6 +41,26 @@ ${repeat(9,j=>`<path d="M4 ${j*10+5}h${j%3===2?47:79}"/>`)}</g></g>`)}
 <g transform="translate(0 -54) scale(1 .5)"><circle r="46" fill="white"/>${repeat(8,i=>`<circle r="${10+i*5}" opacity=".65"/>`)}<circle r="6" fill="#111827"/></g>
 <path d="M0 -54V-130h69 M70 -133v6m-3-3h6 M-115 0h-37v66 M-155 66h6m-3-3v6"/>
 <g fill="#111827" stroke="none">${repeat(4,i=>`<circle cx="115" cy="${54-i*36}" r="2.5"/>`)}</g>`,310);
+
+// --- tool dock ---
+const dock=$(".dock");
+const dockItems=all(".dock a");
+const magnify=matchMedia("(hover:hover) and (min-width:641px) and (prefers-reduced-motion:no-preference)");
+function resetDock() {
+  for(const item of dockItems) item.style.removeProperty("--zoom");
+}
+dock.onpointermove=event=>{
+  if(!magnify.matches || event.pointerType==="touch") return;
+  for(const item of dockItems) {
+    const box=item.getBoundingClientRect();
+    const distance=Math.abs(event.clientX-box.left-box.width/2);
+    item.style.setProperty("--zoom",Math.max(0,1-distance/130));
+  }
+};
+dock.onpointerleave=resetDock;
+dock.onpointercancel=resetDock;
+magnify.onchange=resetDock;
+
 // Navigation and requests
 const output=$("#output"), statusLine=$("#status"), ask=$("#ask");
 const historyItems=[], watches=new Map();
@@ -71,10 +90,11 @@ function navigate() {
   all(".view").forEach(el=>el.hidden=el.id!==view);
   all("nav a").forEach(a=>{
     a.classList.toggle("active",a.hash==="#"+view);
-    if (a.classList.contains("active")) $("#section").textContent=a.childNodes[1].textContent;
+    if (a.classList.contains("active")) $("#section").textContent=(a.querySelector(".dock-label")||a).textContent.trim();
   });
   $("#search").classList.remove("compact");
-  if($("nav details a.active")) $("nav details").open=true;
+  resetDock();
+  if(view==="search" || $(".dock a.active")) $("nav details").open=true;
   recent();
   window.scrollTo(0,0);
 }

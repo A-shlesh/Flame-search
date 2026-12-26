@@ -21,21 +21,46 @@ h1{font-size:24px;letter-spacing:-.055em;line-height:1.3;margin:16px 0 10px}
 h2{font-size:12px;color:var(--ink);margin:30px 0 14px}
 /* --- workspace navigation --- */
 aside{overflow-y:auto;position:fixed;inset:0 auto 0 0;width:var(--side);display:flex;flex-direction:column;border-right:1px solid #dce0e6;padding:24px 16px;background:#f6f7f9}
-.brand,.brand>span,nav a,.foot div,header,.crumb,.quick,.entry,.controls,.row,.avatar{display:flex;align-items:center}
-.brand{gap:12px;margin:0 8px 36px}
-.brand>span,.panel,nav a.active{border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 1px 2px #00000008}
-.brand>span{padding:9px;border-radius:9px}
-.brand .icon{width:24px;height:24px}
-.brand strong{display:block;font-size:16px;letter-spacing:-.05em}
+aside nav a,.foot div,header,.crumb,.quick,.entry,.controls,.row,.avatar{display:flex;align-items:center}
+.brand{margin:0 12px 36px}
+.panel,aside nav a.active{border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 1px 2px #00000008}
+.brand strong{display:block;font-size:21px;letter-spacing:-.06em}
 .brand small,.badge{font-size:9px}
 nav small{display:block;margin:25px 12px 11px;color:#737c89}
-nav a,.foot div{gap:11px;padding:10px 12px;border:1px solid transparent;border-radius:8px;color:var(--muted);margin-bottom:3px}
-nav a.active,nav a:hover{color:var(--ink);background:white;border-radius:8px}
-nav a.active{font-weight:700}
-nav details{margin-top:22px;border-top:1px solid var(--line)}
-nav summary{cursor:pointer;padding:16px 12px;color:var(--muted);font-weight:700}
-nav summary:hover,nav details:has(.active) summary{color:var(--ink)}
-nav b{margin-left:auto;font-size:10px}
+aside nav a,.foot div{gap:11px;padding:10px 12px;border:1px solid transparent;border-radius:8px;color:var(--muted);margin-bottom:3px}
+aside nav a.active,aside nav a:hover{color:var(--ink);background:white;border-radius:8px}
+aside nav a.active{font-weight:700}
+
+/* --- more tools --- */
+.tools{margin:24px auto;text-align:center}
+.tools:has(details:not([open])){margin:6px auto}
+.tools summary{width:fit-content;margin:auto;cursor:pointer;color:var(--muted);font-weight:700;padding:6px 12px}
+.tools summary:hover{color:var(--ink)}
+.dock{display:flex;justify-content:center;width:fit-content;margin:12px auto 0;padding:10px 12px;gap:4px;background:#ffffffb3;border:1px solid #dce0e6;border-radius:28px;box-shadow:0 6px 16px #1118270a}
+.dock a{position:relative;display:grid;place-items:center;width:72px;height:54px;border-radius:16px}
+.dock a>span:first-child{display:grid;place-items:center;width:50px;height:50px;border-radius:50%;background:white;border:1px solid var(--line);box-shadow:0 2px 4px #1118270c}
+.dock .icon{width:22px;height:22px}
+.dock a:is(.active,:focus-visible)>span:first-child{background:var(--ink);color:white}
+.dock b{position:absolute;right:4px;top:0;background:var(--ink);color:white;border-radius:12px;font-size:11px;padding:0 5px}
+.dock b:empty{display:none}
+.dock-label{font-size:12px}
+@media(hover:hover) and (min-width:641px){
+  .dock-label{position:absolute;bottom:calc(100% + 22px);white-space:nowrap;color:white;background:var(--ink);padding:5px 10px;border-radius:6px;opacity:0;pointer-events:none;z-index:2}
+  .dock a:not(:hover,:focus-visible) .dock-label{width:1px;overflow:hidden;padding:0}
+  .dock a:is(:hover,:focus-visible) .dock-label{opacity:1}
+  .dock a:hover>span:first-child{background:var(--ink);color:white}
+}
+@media(hover:hover) and (min-width:641px) and (prefers-reduced-motion:no-preference){
+  .dock a>span:first-child{transform:translateY(calc(-9px * var(--zoom,0))) scale(calc(1 + .36 * var(--zoom,0)));transition:transform .24s cubic-bezier(.2,.9,.35,1.35),background .15s,color .15s}
+  .dock a:focus-visible{--zoom:1!important}
+  .dock-label{transition:opacity .15s,translate .18s;translate:0 6px}
+  .dock a:is(:hover,:focus-visible) .dock-label{translate:0}
+}
+@media(hover:none),(max-width:640px){
+  .dock{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));width:100%;max-width:680px;gap:8px;border-radius:16px}
+  .dock a{width:auto;height:auto;gap:5px;padding:5px 0}
+  .dock b{right:calc(50% - 32px)}
+}
 .foot{margin-top:auto;border-top:1px solid var(--line);padding:20px 10px 0}
 .foot div{padding:6px 0;color:var(--ink)}
 main{margin-left:var(--side);padding:0 clamp(22px,4vw,74px) 56px;max-width:1560px}
@@ -118,15 +143,15 @@ pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;bo
   .intro{padding:64px 52px}
   .intro p{max-width:540px;font-size:17px}
   .entry input{font-size:18px}
-  #search:not(.compact){padding-top:clamp(32px,12vh,150px)}
+  #search:not(.compact){padding-top:clamp(20px,8vh,100px)}
   .compact #ask{display:grid;grid-template-columns:minmax(0,1fr) 480px;gap:12px}
   .compact .controls{margin:0;align-items:stretch}
   .metric{padding:22px 0}
   .metric strong{font-size:clamp(80px,7cqw,104px)}
   #comparison b{font-size:22px}
   #comparison span{font-size:14px}
-  .split>div:first-child{max-height:max(380px,calc(100vh - 560px));overflow:auto;scrollbar-gutter:stable}
-  .split pre{max-height:max(180px,calc(100vh - 810px));font-size:16px}
+  .split>div:first-child{max-height:max(380px,calc(100vh - 600px));overflow:auto;scrollbar-gutter:stable}
+  .split pre{max-height:max(180px,calc(100vh - 840px));font-size:16px}
 }
 /* --- smaller screens --- */
 @media(max-width:1100px){
@@ -139,23 +164,20 @@ pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;bo
 }
 @media(max-width:800px){
   aside{position:static;width:auto;padding:14px 16px 0;border:0}
-  .brand{margin:0 0 12px}
-  nav,nav details[open]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-  nav details{grid-column:1/-1;margin:0}
-  nav summary{grid-column:1/-1;padding:10px 5px}
+  .brand{margin:0 5px 12px}
+  aside nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   nav small,.foot{display:none}
-  nav a{padding:9px 5px;gap:6px;overflow-wrap:anywhere}
-  nav b{margin-left:0}
+  aside nav a{padding:9px 5px;gap:6px;overflow-wrap:anywhere}
   main{margin:0;padding:0 16px 35px}
   header{margin:0;height:56px;gap:8px}
   .quick,.quick:focus-within{width:45%}
   .intro{width:100%;padding:22px}
-  #blueprint{position:static;height:158px;border:0;border-bottom:1px solid var(--line)}
+  #blueprint{display:none}
   .detail,.tool{padding:15px}
   .controls button{flex-basis:100%}
 }
 @media(max-width:500px){
-  nav a{font-size:11px}
+  aside nav a{font-size:11px}
   .crumb{display:none}
   .quick{flex:1}
   .metric small{font-size:9px;letter-spacing:.1em}
