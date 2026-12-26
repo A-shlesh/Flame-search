@@ -9,17 +9,11 @@
 </head>
 <body>
 <aside>
-  <div class="brand"><span data-icon="layers"></span><div><small>Hack the Flame</small><strong>Agent Search</strong></div></div>
+  <div class="brand"><small>Hack the Flame</small><strong>Agent Search</strong></div>
   <nav aria-label="Workspace">
     <small>Workspace</small>
     <a href="#search" data-icon="search">Search</a>
     <a href="#history" data-icon="clock">Recent searches</a>
-    <small>Tools</small>
-    <a href="#inspect" data-icon="scan">Inspect page</a>
-    <a href="#verify" data-icon="shield">Verify claim</a>
-    <a href="#watch" data-icon="pulse">Page watch <b id="count">0</b></a>
-    <a href="#copycat" data-icon="copy">Copycat check</a>
-    <a href="#timeline" data-icon="clock">Time machine</a>
   </nav>
   <div class="foot"><small>Local workspace</small><div data-icon="terminal">agent-search/1</div></div>
 </aside>
@@ -32,9 +26,9 @@
     <div class="hero panel">
       <div id="blueprint" aria-hidden="true"></div>
       <div class="intro">
-        <small class="badge">Agent search / 01</small>
+        <small class="badge">Agent search</small>
         <h1>Search for evidence</h1>
-        <p>Ask a question. Compare ranked sources and read the exact passage behind each result.</p>
+        <p>Ask a question to see the source, the exact passage and how many tokens you saved.</p>
         <form id="ask">
           <div class="entry" data-icon="search"><input required maxlength="1000" aria-label="Question" id="question" placeholder="What do you want to know?"></div>
           <div class="controls">
@@ -45,17 +39,19 @@
         </form>
       </div>
     </div>
-    <div id="tools">
-      <h2>Research tools</h2>
-      <div class="cards">
-        <a href="#inspect" class="panel"><div class="art"></div><strong>Inspect page</strong><p>Explore sections, tables and charts.</p></a>
-        <a href="#verify" class="panel"><div class="art"></div><strong>Verify claim</strong><p>Check a statement against a source.</p></a>
-        <a href="#watch" class="panel"><div class="art"></div><strong>Page watch</strong><p>Compare a page with a saved copy.</p></a>
-        <a href="#copycat" class="panel"><div class="art"></div><strong>Copycat check</strong><p>Group sources with shared wording.</p></a>
-        <a href="#timeline" class="panel"><strong>Time machine</strong><p>Find the rule that applied on a date.</p></a>
-      </div>
-    </div>
   </section>
+  <nav class="tools" aria-label="More tools">
+    <details open>
+      <summary>More tools</summary>
+      <div class="dock">
+        <a href="#inspect"><span data-icon="scan"></span><span class="dock-label">Inspect page</span></a>
+        <a href="#verify"><span data-icon="shield"></span><span class="dock-label">Verify claim</span></a>
+        <a href="#watch"><span data-icon="pulse"></span><span class="dock-label">Page watch</span> <b id="count"></b></a>
+        <a href="#copycat"><span data-icon="copy"></span><span class="dock-label">Copycat check</span></a>
+        <a href="#timeline"><span data-icon="clock"></span><span class="dock-label">Time machine</span></a>
+      </div>
+    </details>
+  </nav>
   <section id="inspect" class="view panel tool" hidden>
     <small>Source tools / 01</small><h1>Inspect page</h1>
     <form><input required type="url" placeholder="https://…" aria-label="Page URL"><input placeholder="What are you looking for? (optional)" aria-label="Focus question"><button class="primary">Inspect page</button></form>
