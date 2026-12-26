@@ -10,6 +10,7 @@ import pkgutil
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
@@ -190,6 +191,11 @@ def _make_hook(module: ModuleType | None, factory: str) -> Any:
         return None
 
 
+# A PDF read may wait for its turn, so it must not hold up web pages.
+_readers = ThreadPoolExecutor(8, "read")
+_pdf_readers = ThreadPoolExecutor(8, "read-pdf")
+
+
 def _read(
     page: FetchedPage, deadline: float, slice_id: str
 ) -> tuple[Document, tuple[Warning, ...]]:
@@ -251,7 +257,10 @@ def create_app(
             raise EngineError("internal", f"The site answered HTTP {page.status}.")
         if page in pages:
             return pages[page]
-        result = await asyncio.to_thread(_read, page, deadline, slice_id)
+        readers = _pdf_readers if page.content_type == PDF else _readers
+        result = await asyncio.get_running_loop().run_in_executor(
+            readers, _read, page, deadline, slice_id
+        )
         if result[0].complete:  # a result cut short must be read again next time
             pages[page] = result
         return result

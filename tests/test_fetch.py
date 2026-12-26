@@ -228,10 +228,10 @@ def test_a_dead_address_leaves_time_for_the_next(monkeypatch):
             return "connected"
 
     async def run():
-        async def lookup(*_, **__):
+        def lookup(*_, **__):
             return [(0, 0, 0, "", (ip, 443)) for ip in ("93.184.215.14", "93.184.215.15")]
 
-        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        monkeypatch.setattr(fetch_module.socket, "getaddrinfo", lookup)
         backend = GuardedBackend(frozenset())
         backend._inner = Network()
         return await backend.connect_tcp("a.test", 443, 4.0)
@@ -249,13 +249,13 @@ def test_a_lost_dns_packet_is_asked_again(monkeypatch, address, blocked):
             return "connected"
 
     async def run():
-        async def lookup(*_, **__):
+        def lookup(*_, **__):
             asked.append(1)
             if len(asked) == 1:
-                await asyncio.sleep(5)
+                time.sleep(0.5)
             return [(0, 0, 0, "", (address, 443))]
 
-        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        monkeypatch.setattr(fetch_module.socket, "getaddrinfo", lookup)
         monkeypatch.setattr(fetch_module, "DNS_RETRY_S", 0.05)
         backend = GuardedBackend(frozenset())
         backend._inner = Network()
@@ -267,3 +267,16 @@ def test_a_lost_dns_packet_is_asked_again(monkeypatch, address, blocked):
     else:
         assert asyncio.run(run()) == "connected"
     assert len(asked) == 2
+
+
+def test_abandoned_work_does_not_hold_up_lookups():
+    async def run():
+        waiting = [asyncio.create_task(asyncio.to_thread(time.sleep, 1.5)) for _ in range(40)]
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        await fetch_module._lookup("127.0.0.1", 80)
+        for task in waiting:
+            task.cancel()
+        return time.monotonic() - started
+
+    assert asyncio.run(run()) < 0.8

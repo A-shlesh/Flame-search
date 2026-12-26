@@ -17,9 +17,11 @@ import re
 import socket
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from typing import Protocol
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -83,13 +85,18 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+# Its own threads, so abandoned page reads can't hold up new connections.
+_lookups = ThreadPoolExecutor(32, "lookup")
+
+
 async def _lookup(host, port):
     """Resolve a host, asking again while there is no answer. The first answer wins."""
     asks = []
     try:
         for wait in (DNS_RETRY_S, DNS_RETRY_S, None):
-            question = asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            asks.append(asyncio.ensure_future(question))
+            asks.append(asyncio.get_running_loop().run_in_executor(
+                _lookups, partial(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+            ))
             done, _ = await asyncio.wait(
                 asks, timeout=wait, return_when=asyncio.FIRST_COMPLETED
             )
