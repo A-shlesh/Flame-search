@@ -689,6 +689,13 @@ def _prices(slices: Sequence[Slice]) -> list[Slice]:
     free = _free(slices)
     prices: list[Slice] = []
     known: set[str] = set()
+    for item in slices:  # a price told with its free amount says more than a sum in an example
+        lines = item.text.split("\n")
+        for number, line in enumerate(lines):
+            price = EACH.search(line) if len(line) <= SMALL_SECTION and FREE.search(line) else None
+            if price and price.group(1) not in known and len(prices) < 2 and not any(line in part.text for part in free):
+                prices.append(_part(item, lines, [number]))
+                known.add(price.group(1))
     for item in slices:
         lines = item.text.split("\n")
         for number, line in enumerate(lines):
@@ -750,25 +757,36 @@ def _weight(sentence: str, first: re.Pattern, second: re.Pattern) -> int:
     told = len(set(first.findall(text))) + len(set(second.findall(text)))
     barrier = first is APART and 3 * bool(BARRIER.search(text))
     listed = first is OWN_KEY and 4 * (not re.search(r"[.!?]\W*$", text))  # only a list of topics
+    listed += first is OWN_KEY and 2 * bool(re.search(r"\balso\b", text))  # a remark on something else
     return told + barrier - listed + 2 * bool(re.search(r"\b(?:we|our|us)\b", text)) + 2 * bool(re.search(r"\bhours?\b", text))
+
+
+def _with_subject(sentences: list[str], number: int) -> int:
+    """Where to start, so that "This key" comes with the sentence that says which one."""
+    start = number
+    while start and number - start < 2 and re.search(r"^(?:it|this|these|they|such)\b|\bthose \w+", sentences[start], re.I):
+        start -= 1
+    return start
 
 
 def _security(slices: Sequence[Slice]) -> list[Slice]:
     """How customers are kept apart, how fast fixes are applied, and whose keys encrypt the data."""
     found = []
     for first, second in ((APART, WHOSE), (PATCH, PACE), (OWN_KEY, ENCRYPTS)):
-        places = [
-            (_weight(sentence, first, second), item, line, number)
-            for item in slices
-            if item.kind == "section" and not item.minor
-            for line, text in enumerate(item.text.split("\n"))
-            for number, sentence in enumerate(_sentences(text) if len(text) > 40 else ())
-            if first.search(sentence) and second.search(sentence) and len(sentence) <= LONG_LINE
-        ]
+        places = []
+        for item in slices:
+            if item.kind != "section" or item.minor:
+                continue
+            for line, text in enumerate(item.text.split("\n")):
+                sentences = _sentences(text) if len(text) > 40 else []
+                for number, sentence in enumerate(sentences):
+                    if len(sentence) <= LONG_LINE and first.search(sentence) and second.search(sentence):
+                        start = _with_subject(sentences, number)
+                        told = " ".join(sentences[start : number + 1])
+                        places.append((_weight(told, first, second), item, line, start, number, len(sentences) - 1))
         if places:
-            _, item, line, number = max(places, key=lambda place: place[0])
-            last = min(number + 1, len(_sentences(item.text.split("\n")[line])) - 1)
-            found.append(_part_of_line(item, line, number, last))
+            _, item, line, start, number, end = max(places, key=lambda place: place[0])
+            found.append(_part_of_line(item, line, start, number if start < number else min(number + 1, end)))
     return found
 
 

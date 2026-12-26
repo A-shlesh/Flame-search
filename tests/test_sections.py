@@ -363,6 +363,12 @@ def test_safeguards_name_the_real_barrier_and_whose_keys_encrypt(reader):
     assert "virtual machine monitor" in opened and "You can optionally use a customer managed key" in opened
 
 
+def test_whose_key_comes_with_what_it_encrypts(reader):
+    page = site("Pier security", f"<h1>Pier security</h1><p>{LONG * 9}</p><h2>Keys</h2><p>{LONG} Ship logs are encrypted at rest. "
+                f"You can give a key for those logs. This customer managed key can be set at any time. {LONG}</p>")
+    assert "Ship logs are encrypted at rest. You can give a key for those logs. This customer managed key" in first_of(page, "Pier launch review")
+
+
 # --- the model ---
 
 
