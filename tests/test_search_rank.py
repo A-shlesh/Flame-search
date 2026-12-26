@@ -429,3 +429,44 @@ def test_future_publication_cannot_pass_an_age_limit():
     current, future = opened("latest Paper bulletin", pages, days=3)
     assert current.hit == hits[1]
     assert future.hit.date is None and "unverified" in future.why
+
+
+def test_latest_two_docs_does_not_interpret_the_count_as_version_two():
+    from itertools import permutations
+
+    hits = [Hit(f"https://fern.test/v{v}/", f"Fern manual v{v}") for v in ["2", "9", "10", "10.1"]]
+    for order in permutations(hits):
+        assert ordered_urls("latest 2 Fern documentation", order)[:2] == [hits[3].url, hits[2].url]
+
+
+def test_previous_annual_edition_skips_dated_reprints_and_software_versions():
+    hits = [
+        Hit("https://fern.test/annual", "Fern survey 2025"),
+        Hit("https://fern.test/reprint", "Fern survey 2025", date="2025-04-12"),
+        Hit("https://fern.test/tools", "Fern survey software v9"),
+        Hit("https://fern.test/previous", "Fern survey 2024"),
+    ]
+    urls = ordered_urls("latest and previous Fern survey", hits)
+    assert urls[:2] == [hits[0].url, hits[3].url]
+
+
+def test_previous_edition_respects_age_limit():
+    from datetime import date
+
+    stamp = date.today().isoformat()
+    hits = [Hit(f"https://fern.test/{i}", f"Fern survey {year}", date=day)
+            for i, (year, day) in enumerate([(2025, stamp), (2025, stamp), (2024, "2020-05-01")])]
+    results = opened("latest and previous Fern survey", [(h, "<p>Survey.</p>") for h in hits], 7)
+    assert results[-1].hit == hits[2]
+
+
+def test_dated_url_is_not_a_manual_version():
+    dated = Hit("https://fern.test/2025/01/10/intro", "Fern manual")
+    version = Hit("https://fern.test/docs/v9/intro", "Fern manual")
+    assert ordered_urls("Fern manual", [dated, version])[0] == version.url
+
+
+def test_explicit_version_cannot_promote_an_unrelated_product():
+    other = Hit("https://pine.test/v3/", "Pine data loader v3")
+    relevant = Hit("https://fern.test/v4/", "Fern data loader v4")
+    assert ordered_urls("Fern data loader version 3", [other, relevant])[0] == relevant.url

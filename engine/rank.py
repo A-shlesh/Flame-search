@@ -56,7 +56,7 @@ def role_score(hit: Hit, context: QueryContext) -> float:
 
 YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 LATEST = re.compile(r"\b(?:latest|newest|most recent|current)\b", re.I)
-DOCS = re.compile(r"\b(?:docs?|documentation|manual|reference|guide)\b", re.I)
+DOCS = re.compile(r"\b(?:docs?|documentation|manuals?|reference|guides?)\b", re.I)
 OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old version|unsupported version)\b", re.I)
 
 
@@ -130,22 +130,44 @@ def _edition(hit: Hit, docs: bool) -> tuple[int, ...]:
     return (int(year[0]),) if year else ()
 
 
+def _previous_index(ordered: list[RankedHit], context: QueryContext, docs: bool, terms: set[str]) -> int:
+    top = ordered[0].hit
+    first = _edition(top, docs)
+    if not first:
+        return 1
+    named = _title_version(top, docs)
+    age = freshness_score(top, context)
+    best = ()
+    index = 1
+    for i, item in enumerate(ordered[1:], 1):
+        if item.trust <= 0.2 or freshness_score(item.hit, context) < age:
+            continue
+        if len(terms.intersection(tokenize(item.hit.title))) < len(terms) / 2:
+            continue
+        if named and not _title_version(item.hit, docs):
+            continue
+        candidate = _edition(item.hit, docs)
+        if candidate and (candidate[0] < 1900) == (first[0] < 1900) and best < candidate < first:
+            best, index = candidate, i
+    return index
+
+
 def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
            outdated: set[str]) -> list[RankedHit]:
     """Compare editions only after checking access, topic and publisher."""
     query = context.query
     docs = bool(DOCS.search(query))
     latest = bool(LATEST.search(query))
-    wanted = _version(query, docs)
+    subject = re.sub(r"\b(?:latest|newest|most recent)\s+2\b", "", query, flags=re.I)
+    wanted = _version(subject, docs)
     year = YEAR.search(query)
-    previous = latest and re.search(r"\b(previous|prior|before|preceding|two|2)\b", query, re.I)
+    previous = latest and (subject != query or re.search(r"\b(previous|prior|before|preceding|two)\b", query, re.I))
     terms = set(tokenize(LATEST.sub("", query))) - STOPWORDS - {
         "previous", "prior", "before", "preceding", "edition", "version", "two", "one", "find",
         "doc", "documentation", "manual", "guide", "2",
     }
 
-    def related(hit: Hit) -> bool:
-        return not terms or len(terms.intersection(tokenize(hit.title))) >= len(terms) / 2
+    terms = {t for t in terms if not re.fullmatch(r"v?\d+", t)}
 
     def key(pair):
         score, item = pair
@@ -154,10 +176,14 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
             return (0, score)
         path = unquote(urlsplit(hit.url).path)
         edition = _edition(hit, docs)
-        exact = bool(wanted and edition[:len(wanted)] == wanted)
+        title_terms = set(tokenize(hit.title))
+        coverage = len(terms & title_terms)
+        relevant = coverage >= len(terms) / 2
+        topic = terms <= title_terms or (item.trust == 0.95 and relevant)
+        exact = bool(topic and wanted and edition[:len(wanted)] == wanted)
         if year:
             named = YEAR.search(hit.title) or YEAR.search(path)
-            exact = (named[0] if named else (hit.date or "")[:4]) == year[0]
+            exact = topic and (named[0] if named else (hit.date or "")[:4]) == year[0]
         stale = hit.url in outdated or bool(OLD.search(f"{hit.title} {urlsplit(hit.url).hostname} {path}"))
         if not (latest or docs or wanted) or year:
             if exact and not re.search(r"\b(?:v\.?|vs\.?|versus)\s", query, re.I):
@@ -169,26 +195,15 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
             re.search(r"/(?:current|stable|latest)/", path, re.I)
             or re.search(r"\b(?:current|stable|latest) version\b", hit.title, re.I)
         )
-        relevant = related(hit)
         primary = item.trust == 0.95
-        named_version = bool(_title_version(hit, docs)) if latest and not docs else False
-        coverage = len(terms.intersection(tokenize(hit.title)))
+        named = bool(_title_version(hit, docs) or YEAR.search(hit.title))
         versioned = bool(edition and edition[0] < 1900)
         return (1, exact, freshness_score(hit, context), relevant, not stale, primary,
-                current, coverage, named_version, versioned, edition, score)
+                current, coverage, versioned if docs else named, edition, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
-    if previous and ordered:
-        first = _edition(ordered[0].hit, docs)
-        named = _title_version(ordered[0].hit, docs)
-        for i, item in enumerate(ordered[1:], 1):
-            if item.trust <= 0.2 or not related(item.hit):
-                continue
-            if named and not _title_version(item.hit, docs):
-                continue
-            if () < _edition(item.hit, docs) < first:
-                ordered.insert(1, ordered.pop(i))
-                break
+    if previous and len(ordered) > 1:
+        ordered.insert(1, ordered.pop(_previous_index(ordered, context, docs, terms)))
     return ordered
 
 
