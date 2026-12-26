@@ -107,7 +107,7 @@ def _edge_lines(pages: list[dict], index: int) -> dict[int, str]:
     ends = {place for place, _ in lines[:3] + lines[-2:]}
     found = {}
     for place, line in lines:
-        is_margin = _is_foot(line, page) or line["bottom"] < MARGIN * page["height"]
+        is_margin = _is_margin(line, page)
         if is_margin or place in ends:
             is_heading = line["size"] >= 1.15 * normal or (line["bold"] and not is_margin)
             text = line["text"]
@@ -117,6 +117,10 @@ def _edge_lines(pages: list[dict], index: int) -> dict[int, str]:
 
 def _is_foot(line: dict, page: dict) -> bool:
     return line["top"] > (1 - MARGIN) * page["height"]
+
+
+def _is_margin(line: dict, page: dict) -> bool:
+    return _is_foot(line, page) or line["bottom"] < MARGIN * page["height"]
 
 
 def _split_repeated(pages: list[dict], index: int) -> tuple[list[dict], list[str]]:
@@ -130,7 +134,8 @@ def _split_repeated(pages: list[dict], index: int) -> tuple[list[dict], list[str
     for place, line in enumerate(page.get("lines", ())):
         text = line["text"]
         repeated = edges.get(place) in earlier and re.search(r"[^\W\d_]{2}", text)
-        if place in edges and (repeated or PAGE_NUMBER.match(text)) and not NOTICE.search(text):
+        is_number = place in edges and PAGE_NUMBER.match(text) and _is_margin(line, page)
+        if (repeated or is_number) and not NOTICE.search(text):
             dropped.append(text)
         else:
             kept.append({**line, "foot": _is_foot(line, page)})
@@ -230,12 +235,12 @@ def _add_table(builder: SliceBuilder, table: dict) -> None:
 def _add_paragraph(builder: SliceBuilder, item: dict, normal: float) -> None:
     text = item["text"]
     heading = heading_line(text) if item["lines"] == 1 else None
-    if item["title"] and text == builder.page_title:
-        return
-    if item["title"]:
+    if item["title"] and text != builder.page_title:
         # Larger letters stand higher. Bold text of normal size comes below all of them.
         level = max(2, 9 - int(10 * (item["size"] / normal - 1))) if normal else 9
         builder.heading(level, text)
+    elif item["title"]:
+        return  # already the first step of every path
     elif heading:
         builder.heading(10 + heading[0], text)
     else:
@@ -260,6 +265,8 @@ def _runs_on(item: dict, following: list[dict]) -> bool:
 def _add_page(builder: SliceBuilder, page: dict, items: list[dict], normal: float) -> None:
     """Add a page's paragraphs, each table before the first paragraph that stands below it."""
     tables = page.get("tables", [])
+    if not tables and all(item["text"] == builder.page_title for item in items):
+        items = [{**item, "title": False} for item in items]  # nothing else would show it
     for item in items:
         above = [t for t in tables if t["top"] < item["top"] and t["x0"] < item["x1"]]
         for table in [t for t in above if t["x1"] > item["x0"]]:
@@ -369,6 +376,7 @@ def read_pdf(page: FetchedPage, deadline: float, slice_id: str = "") -> Document
         date=_date(file["info"], pages[0]),
         slices=tuple(builder.slices),
         truncated=page.truncated,
+        is_pdf=True,
         hidden_text="\n".join(left_out),
         notes=tuple(notes),
         complete=count == file["pages"],

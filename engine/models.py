@@ -77,6 +77,7 @@ class Document:
     slices: tuple[Slice, ...]
     truncated: bool = False
     has_password_field: bool = False
+    is_pdf: bool = False
     hidden_text: str = ""  # hidden text and removed clutter; kept for safety checks
     notes: tuple[str, ...] = ()  # what could not be read; each becomes a "partial" warning
     complete: bool = True  # False if time ran out or only some pages were asked for

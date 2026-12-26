@@ -1,11 +1,13 @@
 import os
+import re
 import subprocess
 import threading
 import time
 
+import pypdfium2 as pdfium
 import pytest
 
-from engine import pdf, server
+from engine import pdf, safety, server
 from engine.models import EngineError, FetchedPage, Hit
 from engine.pdf import read_pdf
 from tests.conftest import PAGES, FakeProvider
@@ -151,6 +153,45 @@ def test_landscape_page_is_read_upright():
     upright = f"0 1 -1 0 612 0 cm 1 0 0 1 0 {-180} cm"  # turn the drawing to match /Rotate
     doc = read(make_pdf([upright, *lines_of(["First line here.", "Second line here."], 60, 100)], turned=90))
     assert "First line here. Second line here." in " ".join(all_text(doc).split())
+
+
+def test_page_with_only_the_title_keeps_its_text():
+    for doc in (
+        read(make_pdf([text(60, 100, "Dummy PDF file", size=16, bold=True)])),
+        read(make_pdf([text(60, 100, "Dummy PDF file", size=16, bold=True)], title="Dummy PDF file")),
+    ):
+        assert [item.text for item in doc.slices] == ["Dummy PDF file"]
+        assert doc.slices[0].title == "Dummy PDF file (page 1)"
+
+
+def test_title_page_is_not_lost_before_other_pages():
+    cover = [text(60, 300, "Harbour report", size=24)]
+    body = ["Trips rose to 350 in May.", "They fell to 290 in June, after the storm."]
+    doc = read(make_pdf(cover, lines_of(body, 60, 100)))
+    assert doc.slices[0].text == "Harbour report" and "290 in June" in doc.slices[1].text
+
+
+def test_short_number_is_only_a_page_number_in_the_margin():
+    marks = [text(60, 300, "Ferries counted in May"), text(60, 340, "350"), text(300, 770, "7")]
+    doc = read(make_pdf(marks))
+    assert "350" in all_text(doc) and "7" in doc.hidden_text.splitlines()
+
+
+def test_no_word_of_a_real_file_is_lost():
+    for name in ("tax_table.pdf", "aes_rounds.pdf"):
+        with pdfium.PdfDocument(PAGES / name) as file:
+            words = {w for page in file for w in page.get_textpage().get_text_range().split()}
+        doc = read(name)
+        kept = "".join(f"{item.content} {doc.hidden_text}" for item in doc.slices)
+        kept = "".join(kept.split())
+        lost = [w for w in words if re.fullmatch(r"[A-Za-z]{4,}|[\d,]{3,}", w) and w not in kept]
+        assert not lost
+
+
+def test_empty_pdf_is_not_said_to_need_a_browser():
+    doc, warnings = safety.clean(read(make_pdf([])))
+    assert not doc.slices
+    assert [w.code for w in warnings] == ["partial"] and "browser" not in warnings[0].detail
 
 
 # --- hidden text ---

@@ -76,7 +76,6 @@ def _page_warnings(doc: Document, injection_warnings: list[Warning]) -> list[War
             Warning("partial", "The page was cut short by the size or time limit.")
         )
     if not doc.slices and not any(w.code == "login_required" for w in warnings):
-        warnings.append(
-            Warning("partial", "No readable text was found. The page may need a browser.")
-        )
+        reason = "The PDF may hold only pictures." if doc.is_pdf else "The page may need a browser."
+        warnings.append(Warning("partial", f"No readable text was found. {reason}"))
     return warnings
