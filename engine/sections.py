@@ -446,6 +446,11 @@ SAYS = {  # what a question asks for: how a sentence says it
     re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"\bdesigned (?:by|the)\b|\bdesigner\b|\barchitect\b", re.I),
     re.compile(r"\bprize|\blaureate", re.I): re.compile(r"\bprizes?\b.{0,80}\b(?:19|20)\d\d\b|\b(?:19|20)\d\d\b.{0,80}\bprizes?\b", re.I),
 }
+ROWS = {  # the same in a table of facts
+    re.compile(r"\bnamesake|\bnamed\b", re.I): re.compile(r"^(?:named (?:after|for)|namesake|etymology|eponym)$", re.I),
+    re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"^(?:architects?|designers?|designed by|design by)(?:\(s\))?$", re.I),
+    re.compile(r"\bchief engineer|\bstructural engineer", re.I): re.compile(r"^(?:chief |structural )?engineers?$|^engineering design by$", re.I),
+}
 TOP = 8  # how many slices the head of an article takes
 TOPIC = re.compile(r"\b(?:names?|naming|etymology|opening|dedication|launch|design)\b", re.I)
 HATNOTE = re.compile(r"this (?:article|page) |for (?:other|the) |in this ", re.I)
@@ -465,7 +470,12 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
     asked = {SAME.get(word) for word in tokenize(query)} & {*EVENTS, "awarded"}
     for item in slices[:TOP]:
         lines = item.text.split("\n")
-        if rows := _fact_rows(lines, asked, item.kind == "table"):
+        rows = _fact_rows(lines, asked, item.kind == "table")
+        if item.kind == "table":
+            named = [row for asks, row in ROWS.items() if asks.search(query)]
+            rows += [n for n, line in enumerate(lines) if n not in rows
+                     and any(row.match(_cells(line)[0].split(" / ")[-1].strip()) for row in named)]
+        if rows := sorted(rows):
             found.append(_part(item, lines, rows))
             break
     wanted = [NEAR[event] for event in EVENTS if event in asked]
@@ -532,7 +542,9 @@ def _sentence(slices: Sequence[Slice], query: str, says: re.Pattern) -> Slice | 
     scores = line_scores([sentence for *_, sentence in places], query)
     best = max(scores)
     for n, (item, *_) in enumerate(places):  # a section such as "Naming" or "Opening" is about it
-        scores[n] += best * bool(item.path and TOPIC.search(item.path[-1]))
+        about = bool(item.path and TOPIC.search(item.path[-1]))
+        head = len(item.path) < 2 and any(item is one for one in slices[:TOP])  # the introduction
+        scores[n] += best * max(about, 0.8 * head)
     item, line, number, sentence = places[max(range(len(places)), key=lambda n: (scores[n], -n))]
     unclear = number > 0 and re.match(r"(?:it|he|she|this|they|these|the name)\b", sentence, re.I)
     return _part_of_line(item, line, number - bool(unclear), number)
