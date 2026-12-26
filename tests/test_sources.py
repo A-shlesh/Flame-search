@@ -8,6 +8,7 @@ import pytest
 from engine.models import EngineError, Hit
 from engine.sources import (
     absent_company,
+    is_own_site,
     Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, in_english,
     known_pages, list_query, named_by_results, names, seasons,
 )
@@ -328,3 +329,11 @@ def test_a_company_without_a_page_of_its_own_is_noticed():
     assert absent_company(question, blog) == "fernpay"
     assert not absent_company(question, [*blog, Hit("https://www.fernpay.com/pricing", "Pricing")])
     assert not absent_company("When was Fernpay founded?", blog + [Hit("https://fernpay.com/", "Fernpay")])
+
+
+@pytest.mark.parametrize("url, own", [
+    ("https://www.ferntower.org/history", True), ("https://ferntower.org.uk/", True), ("https://theferntowers.com/", True),
+    ("https://ferntowertickets.com/", False), ("https://blog.test/fern-tower", False),
+])
+def test_the_subjects_own_site_is_told_from_shops_and_blogs(url, own):
+    assert is_own_site(url, "When did Fern Tower open?") == own

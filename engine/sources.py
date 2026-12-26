@@ -64,6 +64,9 @@ EVENT = re.compile(r"\b(\d{4} (?:[A-Z][\w'’]*\.? )+(?:World Cup|census))\b")
 CODE = re.compile(r"\b(\d{1,2}) (U\. ?S\. ?C\.|C\. ?F\. ?R\.|CFR|USC)(?: ?§+| section)? ?(\d+[a-z]?(?:\.\d+)?)", re.I)
 
 
+ENCYCLOPEDIA_HOST = "en.wikipedia.org"
+
+
 def article_url(title: str) -> str:
     return "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="()',:_-")
 
@@ -378,6 +381,21 @@ def absent_company(query: str, hits: Sequence[Hit]) -> str:
     return next((word for word in sorted(words, key=query.lower().index) if word not in labels), "") if not labels & set(words) else ""
 
 
+def is_own_site(url: str, query: str) -> bool:
+    """True if the site is named after what the question is about: "ferntower.org" for Fern Tower."""
+    labels = (urlsplit(url).hostname or "").lower().split(".")
+    if len(labels) > 2 and labels[-2] in ("co", "org", "gov", "ac", "com"):
+        labels.pop()
+    site = re.sub(r"[^a-z0-9]", "", labels[-2]) if len(labels) > 1 else ""
+    for name in names(query):
+        subject = "".join(re.findall(r"[a-z0-9]+", name.lower()))
+        if " " in name and subject and (
+            re.fullmatch(rf"(?:the)?{subject}(?:s|official)?", site) or len(site) >= 8 and subject.startswith(site)
+        ):
+            return True
+    return False
+
+
 def _is_from(url: str, publishers: set[str]) -> bool:
     labels = (urlsplit(url).hostname or "").split(".")
     return len(labels) > 1 and labels[-1] in ("gov", "org", "int", "mil") and labels[-2] in publishers
@@ -684,10 +702,12 @@ class WithSources:
                 await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S + MORE_S * _describes(query))
             articles, sure = free.result() if free.done() else ([], False)
             if sure:
-                if publishers := named_publishers(query):  # its own page belongs next to the article
-                    found, _ = await (web or self._web(query, limit, max_age_days))
-                    sure = [*sure, *[hit for hit in found if _is_from(hit.url, publishers)][:1]]
-                    return _keep(query, sure)
+                publishers = named_publishers(query)
+                asks = "?" in query and any(" " in name for name in names(query))  # a short lookup stays free and quick
+                if publishers or asks and ENCYCLOPEDIA_HOST in sure[0].url:
+                    found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
+                    own = [hit for hit in found if _is_from(hit.url, publishers) or asks and is_own_site(hit.url, query)]
+                    return _keep(query, [*sure, *own[:1]])
                 return _keep(query, sure) and articles
             found, failure = await web
             if found and (company := absent_company(query, found)):

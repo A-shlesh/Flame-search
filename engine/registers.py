@@ -57,7 +57,7 @@ class Registers:
         self.warm()
         for asks, look_up in (
             (FIGURE, self._filings), (CASE, self._opinions), (COURT, self._opinions), (NOBEL, self._laureates), (IANA, self._registries),
-            (PROPOSAL, self._proposals), (PROTOCOL, self._standards),
+            (PROPOSAL, self._proposals), (PROTOCOL, self._standards), (LIFE_DATES, self._named_laureate),
         ):
             if asks.search(query):
                 try:
@@ -187,6 +187,12 @@ class Registers:
 
     async def _laureates(self, query: str) -> list[Hit]:
         return _winners(query, await self._people())
+
+    async def _named_laureate(self, query: str) -> list[Hit]:
+        """The prize's own page on a laureate whose whole name is in a question about their life."""
+        words = set(_words(query))
+        fits = [person for person in await self._people() if len(person["own"]) > 1 and person["own"] <= words]
+        return _winners(f"nobel {query}", fits) if len(fits) == 1 else []
 
     # --- registries and proposals ---
 
@@ -325,6 +331,7 @@ def _slips(page: str) -> list[tuple[str, str, str]]:
 # --- Nobel prizes ---
 
 NOBEL = re.compile(r"\bnobel\b", re.I)
+LIFE_DATES = re.compile(r"\bborn\b|\bbirth|\bdied?\b", re.I)
 FIELDS = {  # words of a question -> the field in the prize's own addresses
     "physics": "physics", "physic": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
     "literature": "literature", "peace": "peace", "economic": "economic-sciences", "economics": "economic-sciences",
