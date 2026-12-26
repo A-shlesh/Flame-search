@@ -1,6 +1,5 @@
-import time
-
 import re
+import time
 
 import pytest
 
@@ -398,3 +397,9 @@ def test_financial_statement_stays_whole_and_a_longer_table_keeps_its_years():
     parts = tables(f"<table>{YEARS}{rows * 3}</table>")
     assert len(parts) > 3
     assert all(part.text.startswith(" | As of June 30, / 2021 |") for part in parts)
+
+
+def test_a_huge_text_file_is_cut_and_says_so():
+    line = "The harbour office keeps a record of every crossing.\n\n"
+    doc = extract(FetchedPage("https://site.test/a.txt", 200, "text/plain", line * 60_000))
+    assert doc.truncated and sum(len(item.text) for item in doc.slices) <= 2_000_000

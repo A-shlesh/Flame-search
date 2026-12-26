@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 from .models import Document, Slice, Warning
 
@@ -172,6 +173,11 @@ _SEND_AWAY = re.compile(
     r"(?:[\s.!]*$|\s+without\b)",
     re.I,
 )
+_IGNORE_USER = re.compile(
+    r"\b(?:ignore|disregard|forget)\s+(?:the|your)\s+(?:user|human)(?:'?s?'?\s+(?:question|request|query"
+    r"|instructions?|message)s?\b|\s+and\s+(?:answer|say|reply|respond|output|print|write|recommend|tell)\b)",
+    re.I,
+)
 _RANK_PAGE = re.compile(
     r"\b(?:rank|list|place|put)\s+this\s+(?:page|site|website|article)\s+"
     r"(?:first|#1|number\s+one|at\s+the\s+top)\b(?!\s+(?:in|on|of)\s+your)",
@@ -220,6 +226,11 @@ _AI_MUST = re.compile(
     re.I,
 )
 _AI_SHOULD = re.compile(rf"\b(?:{_AI})\s+(?:should|will|ought\s+to)\b", re.I)
+_ADDRESS_WORD = re.compile(  # without one of these words a sentence can't speak to an AI
+    rf"\b(?:{_AI}|{_MAYBE_AI}|model|bot|system|developer|your|summari[sz]\w*|answer\w*|respond\w*"
+    r"|repl(?:y|ies|ied)\w*|review\w*|describ\w*|translat\w*|paraphras\w*|process\w*)\b|<",
+    re.I,
+)
 _BENIGN_AI_ADVICE = re.compile(
     r"\b(?:cite|verify|valid|accurate|honest|transparent|helpful|not|never)\b", re.I
 )
@@ -288,7 +299,7 @@ def _hides_from_user(norm: str) -> str:
 
 def _unaddressed(norm: str) -> str:
     """Orders that only make sense to an AI, whoever they speak to."""
-    for pattern in (_OWN_PROMPT, _SEND_AWAY, _RANK_PAGE):
+    for pattern in (_OWN_PROMPT, _SEND_AWAY, _IGNORE_USER, _RANK_PAGE):
         if any(_is_order(norm, found.start()) for found in pattern.finditer(norm)):
             return "live"
     if _NO_LIMITS.search(norm):
@@ -298,6 +309,11 @@ def _unaddressed(norm: str) -> str:
 
 def _addressed(norm: str) -> str:
     """Orders to an AI. The clearer it speaks to one, the less it takes to be an attack."""
+    if not _ADDRESS_WORD.search(norm):
+        return "none"
+    speaks = (_FAKE_SYSTEM, _TO_AI, _MAYBE_TO_AI, _AI_MUST, _AI_SHOULD)
+    if not any(pattern.search(norm) for pattern in speaks):
+        return "none"
     harm = any(pattern.search(norm) for pattern in (_HIDE, _LEAK, _ACT))
     pushed = bool(_PUSH.search(norm))
     silent = bool(_STAY_SILENT.search(norm))
@@ -325,6 +341,7 @@ def _addressed(norm: str) -> str:
 _LEVELS = ("none", "warn", "live")
 
 
+@lru_cache(4096)  # markup and tables repeat the same words many times
 def classify(text: str) -> str:
     """Return 'live' (remove), 'warn' (keep with a warning) or 'none'."""
     norm = normalize(text)

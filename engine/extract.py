@@ -31,6 +31,7 @@ TABLE_CHARS = 6000  # a table up to about 1,500 tokens, such as a balance sheet,
 ITEM_CHARS = 4000  # a longer list item or quote may be split between its paragraphs
 MAX_CHARS = 40_000  # nothing may be longer, so /open always fits its limit
 MAX_HEADING_CHARS = 200
+MAX_TEXT = 2_000_000  # characters of plain text; raw data dumps can be far longer
 TITLE_CHARS = 60
 
 
@@ -159,7 +160,7 @@ class Block:
     link_chars: int = 0
 
 
-def _sentence_ends(text: str) -> list[int]:
+def sentence_ends(text: str) -> list[int]:
     ends = []
     for match in SENTENCE_END.finditer(text):
         word = (match.group(1) or "").lower().lstrip("(\"“")
@@ -171,7 +172,7 @@ def _sentence_ends(text: str) -> list[int]:
 
 def _split_text(text: str) -> list[str]:
     """Cut long text at sentence ends. Only text without any is cut at line ends or spaces."""
-    pieces = _cut(text, _sentence_ends(text)) if len(text) > SLICE_CHARS else [text]
+    pieces = _cut(text, sentence_ends(text)) if len(text) > SLICE_CHARS else [text]
     for gap in (r"\n", r"\s"):
         shorter = []
         for piece in pieces:
@@ -841,7 +842,7 @@ def _extract_text(page: FetchedPage) -> Document:
     parts = urlsplit(page.url)
     title = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]) or parts.hostname or ""
     builder = SliceBuilder(title, joiner="\n\n")
-    for paragraph in re.split(r"\n\s*?\n", page.text.replace("\r\n", "\n")):
+    for paragraph in re.split(r"\n\s*?\n", page.text[:MAX_TEXT].replace("\r\n", "\n")):
         text = paragraph.strip("\n").rstrip()
         if not text.strip():
             continue
@@ -853,7 +854,12 @@ def _extract_text(page: FetchedPage) -> Document:
         builder.block(Block(text))
     builder.close()
     return Document(
-        page.url, page.status, title, None, tuple(builder.slices), truncated=page.truncated
+        page.url,
+        page.status,
+        title,
+        None,
+        tuple(builder.slices),
+        truncated=page.truncated or len(page.text) > MAX_TEXT,
     )
 
 
