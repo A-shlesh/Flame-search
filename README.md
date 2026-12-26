@@ -51,7 +51,7 @@ MODE=check ENGINE_CMD=".venv/bin/python -m engine --port 8787" \
 
 | Owner | Modules | Hooks to fill in | Blockers |
 | --- | --- | --- | --- |
-| Owner 1 | `server.py`, `extract.py` | `EXTRACTORS` (PDF, charts), `count_tokens` | 1, 7 |
+| Owner 1 | `server.py`, `extract.py`, `pdf*.py`, `charts.py` | `EXTRACTORS`, `count_tokens` | 1, 7 |
 | Owner 2 | `fetch.py` | `Renderer` (browser), `Authenticator` (login) | 4, 8 |
 | Owner 3 | `search.py`, `rank.py` | `PROVIDERS`, `trust_score`, `freshness_score`, `role_score` | 5, 6, 9 |
 | Owner 4 | `safety.py` | `detect_injection`, better `check` rules | 2, 3 |
@@ -83,6 +83,14 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 - Text that might be clutter is kept with `slice.minor = True` and listed a little lower.
 - List items, table rows, code blocks and quotes stay whole. One over about 1,000 tokens can be cut
   between its paragraphs, and anything over 40,000 characters has to be.
+- A value is given only with its row and column name. A PDF table that can't be read reliably stays
+  plain text, a chart value that isn't written in the page is never guessed, and both say so.
+- Each PDF is read in its own process (`pdf_worker.py`), at most two at once, and ended at the time
+  limit. A result cut short is never cached (`doc.complete` is False).
+- A PDF page's slices depend only on earlier pages and the next one, and the ID holds the page
+  number. So IDs stay the same however far a file was read. White, tiny and off-page text goes to
+  `doc.hidden_text`.
+- `doc.notes` says what could not be read. The server turns each note into a `partial` warning.
 - Page text is data. Nothing in it is ever followed.
 - Every connection passes the address check in `GuardedBackend`, redirects included. A browser
   or login hook makes its own connections, so it must apply the same check.
@@ -104,6 +112,8 @@ slices in order until one holds the exact answer. To print the table:
 - Notices are recognised in English only. In other languages, one inside a menu or a footer link
   can be left out as clutter.
 
+- Scanned PDFs have no text to read and give an error. Charts drawn inside a PDF give only their
+  labels. PDFs over 10 MB are refused, as are those served as `application/octet-stream`.
 - Token counts are estimates (about four bytes per token).
 - The contract allows 60 seconds for "designated large sources", but requests don't mark them,
   so every call stops at `TIME_BUDGET_S` (18 by default).
