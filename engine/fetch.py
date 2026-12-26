@@ -20,7 +20,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpcore
 import httpx
@@ -39,8 +39,10 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; AgentSearch/0.1)",
     "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5",
     "Accept-Language": "en;q=0.9,*;q=0.5",
+    "Accept-Encoding": "gzip, deflate",
 }
 PDF = "application/pdf"
+UNKNOWN = "application/octet-stream"  # some sites send PDFs like this
 TEXT_TYPES = ("application/json", "application/xhtml+xml", "application/xml")
 
 
@@ -283,7 +285,25 @@ def _inspect(page):
     return page, tree
 
 
-def _next(tree, url):
+PAGE_PARAM = re.compile(r"page|p|pg|paged|page_?(?:no|num|number)|start|offset|skip|cursor|after", re.I)
+PAGE_PATH = re.compile(r"/(?:page[/-]?|p)?\d+/?$", re.I)
+
+
+def _same_document(first: str, target: str) -> bool:
+    """True for page 2 of a thread or list. False for a "next" link to another chapter."""
+    a, b = urlsplit(first), urlsplit(target)
+
+    def other_params(parts):
+        return sorted(pair for pair in parse_qsl(parts.query) if not PAGE_PARAM.fullmatch(pair[0]))
+
+    if _origin(first) != _origin(target) or other_params(a) != other_params(b):
+        return False
+    if a.path.rstrip("/") == b.path.rstrip("/"):
+        return a.query != b.query
+    return PAGE_PATH.sub("", b.path) in (a.path.rstrip("/"), re.sub(r"/page[/-]?1/?$", "", a.path))
+
+
+def _next(tree, url, first_url):
     link = tree.css_first('a[rel~=next][href], link[rel~=next][href]')
     if not link:
         current = tree.css_first('[aria-current=page], .pagination .active')
@@ -298,7 +318,7 @@ def _next(tree, url):
                     break
     if link:
         target = check_url(urljoin(url, link.attributes["href"] or ""))
-        if _origin(target) == _origin(url):
+        if _same_document(first_url, target):
             return target
 
 
@@ -398,13 +418,14 @@ class Fetcher:
         current = first.url
         parts = []
         try:
-            while target := _next(tree, current):
+            while target := _next(tree, current, first.url):
                 if target in seen:
                     break
                 if remaining <= 0 or len(parts) >= MAX_PAGES - 1:
                     first = replace(first, truncated=True)
                     break
-                page = await self._get(target, account, cookie, jar, deadline, remaining)
+                async with asyncio.timeout(max(0.1, deadline - time.monotonic())):
+                    page = await self._get(target, account, cookie, jar, deadline, remaining)
                 page, tree = _inspect(page)
                 if page.url in seen:
                     break
@@ -415,8 +436,8 @@ class Fetcher:
                 current = page.url
                 remaining -= len(page.raw)
                 parts.append((tree.css_first("main") or tree.body).inner_html)
-        except (EngineError, httpx.HTTPError, BlockedAddress, ValueError):
-            first = replace(first, truncated=True)
+        except (EngineError, httpx.HTTPError, BlockedAddress, TimeoutError, ValueError):
+            first = replace(first, truncated=True)  # keep the pages that did arrive
         if not parts:
             return first
         html = LexborHTMLParser(first.text)
@@ -432,7 +453,7 @@ class Fetcher:
         if content_type and not (
             content_type.startswith("text/")
             or content_type in TEXT_TYPES
-            or content_type == PDF
+            or content_type in (PDF, UNKNOWN)
             or content_type.endswith(("+json", "+xml"))
         ):
             raise EngineError("unsupported", "This content type is not supported yet.")
@@ -451,6 +472,10 @@ class Fetcher:
                 raise
             truncated = True  # return what arrived; the reply carries a "partial" warning
         raw = bytes(body)
+        if raw.startswith(b"%PDF-"):
+            content_type = PDF
+        elif content_type == UNKNOWN:
+            raise EngineError("unsupported", "This content type is not supported yet.")
         text = "" if content_type == PDF else decode(raw, header, truncated)
         if not content_type:
             content_type = "text/html" if "<" in text[:1000] else "text/plain"
