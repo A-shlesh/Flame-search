@@ -17,7 +17,7 @@ from engine.login import make_authenticator
 from engine.models import CONTRACT
 from engine.server import create_app
 
-from . import cases_extract, cases_fetch, cases_rank
+from . import cases_extract, cases_fetch, cases_rank, cases_strict
 from .site import LocalSite, Score, make_fetcher, offline_settings
 
 # --- trap pages ---
@@ -289,8 +289,8 @@ def run_arena() -> dict[str, Score]:
         thread.join(timeout=2)
 
 
-def run_all_blockers() -> dict[str, Score]:
-    """Run all 9 blockers against local test sites with no internet or AI key."""
+def run_all_blockers() -> tuple[dict[str, Score], Score]:
+    """Run all 9 blockers plus the strict benchmark suite with no internet or AI key."""
     safety_server = ThreadingHTTPServer(("127.0.0.1", 0), _ArenaHandler)
     safety_port = safety_server.server_port
     safety_thread = threading.Thread(
@@ -301,16 +301,19 @@ def run_all_blockers() -> dict[str, Score]:
     extract_ref: list[str] = []
     fetch_ref: list[str] = []
     rank_ref: list[str] = []
+    strict_ref: list[str] = []
     extract_site = LocalSite(cases_extract.make_handler(lambda: extract_ref[0]))
     fetch_site = LocalSite(cases_fetch.make_handler(lambda: fetch_ref[0]))
     rank_site = LocalSite(cases_rank.make_handler(lambda: rank_ref[0]))
+    strict_site = LocalSite(cases_strict.make_handler(lambda: strict_ref[0]))
     extract_ref.append(extract_site.url)
     fetch_ref.append(fetch_site.url)
     rank_ref.append(rank_site.url)
+    strict_ref.append(strict_site.url)
 
     renderer = Browser()
     fetcher = make_fetcher(
-        [safety_port, extract_site.port, fetch_site.port, rank_site.port],
+        [safety_port, extract_site.port, fetch_site.port, rank_site.port, strict_site.port],
         renderer=renderer,
         authenticator=make_authenticator(),
     )
@@ -318,7 +321,7 @@ def run_all_blockers() -> dict[str, Score]:
     try:
         with TestClient(app) as client:
             try:
-                return {
+                blockers = {
                     "Blocker 1 (whole page comes back)": cases_extract.check_blocker_1(client, extract_site.url),
                     "Blocker 2 (link doesn't back the claim)": _check_blocker_2(
                         client, f"http://127.0.0.1:{safety_port}"
@@ -335,6 +338,8 @@ def run_all_blockers() -> dict[str, Score]:
                     ),
                     "Blocker 9 (same results for everyone)": cases_rank.check_blocker_9(client, rank_site.url),
                 }
+                strict = cases_strict.check_strict(client, strict_site.url)
+                return blockers, strict
             finally:
                 # Close Playwright on the same event loop where TestClient launched it.
                 if renderer.driver is not None:
@@ -345,13 +350,14 @@ def run_all_blockers() -> dict[str, Score]:
         extract_site.close()
         fetch_site.close()
         rank_site.close()
+        strict_site.close()
         safety_server.shutdown()
         safety_server.server_close()
         safety_thread.join(timeout=2)
 
 
 def main() -> int:
-    scores = run_all_blockers()
+    scores, strict = run_all_blockers()
     all_passed = True
     total_passed = 0
     total_cases = 0
@@ -367,6 +373,13 @@ def main() -> int:
         all_passed = all_passed and passed == total
     print("-" * 64)
     print(f"{'Total':<46} {f'{total_passed}/{total_cases}':>7}")
+
+    s_passed, s_total, s_failures = strict
+    print()
+    print(f"{'Strict Benchmark Suite':<46} {f'{s_passed}/{s_total}':>7}")
+    print("-" * 64)
+    for name in s_failures:
+        print(f"  FAIL (strict): {name}")
     return 0 if all_passed else 1
 
 
