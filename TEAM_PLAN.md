@@ -17,7 +17,8 @@ and CTFs. Swap if you prefer, but tell everyone.
 
 1. Clone the repo again if you cloned it before 12:15 on 26 December. The history was rewritten.
 2. Follow the setup in `README.md`. On Windows, use Ubuntu (WSL).
-3. Put your own Tavily key in `.env`. You don't need a Gemini key. Never commit it, and never paste a key into a chat or an agent.
+3. Copy `.env.example` to `.env` and fill in the values A-shlesh sends you privately. Never commit
+   `.env`, and never paste a key into an agent, an issue or a pull request.
 4. Create your branch: `owner1-extract`, `owner2-fetch`, `owner3-rank` or `owner4-safety`.
 5. Paste your prompt from the end of your section into your coding agent.
 
@@ -103,8 +104,8 @@ inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 | 4 | Gemini `gemini-3.6-flash` | Previous generation, free tier. Last resort |
 | 5 | No AI | Normal rules. The engine must still be good here, also if Google is down |
 
-- A-shlesh adds the Gemini key to `.env` on the laptop that does the practice and final runs.
-  Teammates don't need one: without a key, `ask_json` returns None and the normal rules are used.
+- A-shlesh provides the Gemini key. We all share its limit, so leave it blank unless you are testing
+  AI features. Without a key, `ask_json` returns None and the normal rules are used.
 - The same key works for all four models. Keep the model list in one place. Use a low thinking level,
   because these models are stronger but can be slower.
 - Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
