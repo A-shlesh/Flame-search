@@ -18,6 +18,7 @@ Needs Python 3.12. The benchmark runner also needs Bash and Node.js 22 or newer.
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m playwright install --with-deps --only-shell chromium  # for JavaScript pages
 cp .env.example .env     # then add TAVILY_API_KEY
 ```
 

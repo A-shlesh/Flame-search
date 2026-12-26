@@ -5,3 +5,4 @@ selectolax
 python-dotenv
 pytest
 pypdfium2
+playwright>=1.48
