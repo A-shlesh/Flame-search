@@ -348,6 +348,21 @@ def _says_it(query: str, intros: dict[str, str]) -> str:
     return next((t for t in named if any(re.search(s, intros[t], re.I) for s in says)), "")
 
 
+def named_publishers(query: str) -> set[str]:
+    """Short names of organisations in the question: "NASA", or "nps" for "National Park Service"."""
+    found = {word.lower() for word in re.findall(r"\b[A-Z]{3,6}\b", query)}
+    for name in names(query):
+        words = [word for word in name.split() if word[0].isupper()]
+        if len(words) > 2:
+            found |= {"".join(word[0] for word in words[i : i + 3]).lower() for i in range(len(words) - 2)}
+    return found
+
+
+def _is_from(url: str, publishers: set[str]) -> bool:
+    labels = (urlsplit(url).hostname or "").split(".")
+    return len(labels) > 1 and labels[-1] in ("gov", "org", "int", "mil") and labels[-2] in publishers
+
+
 def _plain(source: str) -> str:
     """The sentences of an article's source text, without templates, notes and link marks."""
     text = re.sub(r"<ref[^>]*/>|<ref.*?</ref>|<!--.*?-->", "", source, flags=re.S)
@@ -649,6 +664,10 @@ class WithSources:
                 await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S)
             articles, sure = free.result() if free.done() else ([], False)
             if sure:
+                if publishers := named_publishers(query):  # its own page belongs next to the article
+                    found, _ = await (web or self._web(query, limit, max_age_days))
+                    sure = [*sure, *[hit for hit in found if _is_from(hit.url, publishers)][:1]]
+                    return _keep(query, sure)
                 return _keep(query, sure) and articles
             found, failure = await web
         finally:
