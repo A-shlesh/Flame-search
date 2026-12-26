@@ -207,6 +207,23 @@ def role_topics(role: str | None) -> tuple[str, ...]:
     return (role.strip(),) if role and role.strip() else ()
 
 
+def _result_key(url: str) -> str:
+    parts = urlsplit(url)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = []
+    for name, value in params:
+        lower = name.lower()
+        if lower in {"refer", "ref", "gclid", "fbclid", "_sp"} or lower.startswith("utm_"):
+            continue
+        # Some static PDF links carry an empty random cache-buster before the page fragment.
+        if (parts.path.lower().endswith(".pdf") and not value and len(name) >= 10
+                and name.isalnum() and any(c.isdigit() for c in name)):
+            continue
+        kept.append((name, value))
+    query = urlencode(kept) if kept != params else parts.query
+    return parts._replace(query=query, fragment="").geturl()
+
+
 async def search_for_role(lookup, query: str, role: str | None, timeout: float = 4.0) -> list[Hit]:
     """Run each variant through the caller's selected source and fuse its positions."""
     async def timed(q: str):
@@ -225,11 +242,7 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
             continue
         seen = set()
         for position, hit in enumerate(result, 1):
-            parts = urlsplit(hit.url)
-            params = parse_qsl(parts.query, keep_blank_values=True)
-            kept = [(k, v) for k, v in params if k.lower() not in {"refer", "ref", "gclid", "fbclid"} and not k.lower().startswith("utm_")]
-            query_key = urlencode(kept) if len(kept) != len(params) else parts.query
-            key = parts._replace(query=query_key, fragment="").geturl()
+            key = _result_key(hit.url)
             if key not in hits or hit.url == key:
                 hits[key] = hit
             if key in seen:

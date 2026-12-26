@@ -225,3 +225,14 @@ def test_publisher_page_beats_community_discussion_on_its_domain():
     forum = Hit("https://forum.sorrel.test/a", "Sorrel compute pricing billing fees")
     official = Hit("https://www.sorrel.test/pricing", "Sorrel pricing")
     assert rank_hits([forum, official], ctx)[0].hit == official
+
+
+def test_pdf_page_fragments_and_tracking_share_a_result():
+    from engine.search import search_for_role
+
+    async def lookup(query):
+        base = "https://court.test/decision.pdf"
+        return [Hit(base + suffix, "Decision") for suffix in
+                ("?_sp=abc#page=1", "?x8s3c6t9z1=#page=9", "?edition=corrected")]
+
+    assert len(asyncio.run(search_for_role(lookup, "decision", None))) == 2
