@@ -17,17 +17,21 @@ import re
 import socket
 import time
 from collections import OrderedDict
-from http.cookiejar import CookieJar, DefaultCookiePolicy
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpcore
 import httpx
+from selectolax.lexbor import LexborHTMLParser
 
 from .models import Account, EngineError, FetchedPage
+from .safety import LOGIN_PROMPT, LOGIN_WALL, SHORT_PAGE_CHARS
 
 MAX_BYTES = 10_000_000
 MAX_REDIRECTS = 8
+MAX_PAGES = 50
 CONNECT_TIMEOUT_S = 5.0
 CACHE_TTL_S = 120.0
 CACHE_MAX_BYTES = 64_000_000
@@ -35,8 +39,10 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; AgentSearch/0.1)",
     "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5",
     "Accept-Language": "en;q=0.9,*;q=0.5",
+    "Accept-Encoding": "gzip, deflate",
 }
 PDF = "application/pdf"
+UNKNOWN = "application/octet-stream"  # some sites send PDFs like this
 TEXT_TYPES = ("application/json", "application/xhtml+xml", "application/xml")
 
 
@@ -218,6 +224,107 @@ class _Cache:
             self._size -= item[1]
 
 
+# --- guarded transport ---
+
+
+class GuardedClient(httpx.AsyncHTTPTransport):
+    def __init__(self, test_allow, timeout_s):
+        self.timeout = httpx.Timeout(timeout_s, connect=CONNECT_TIMEOUT_S)
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(trust_env=False),
+            max_connections=50,
+            max_keepalive_connections=20,
+            keepalive_expiry=15.0,
+            network_backend=GuardedBackend(test_allow),
+        )
+
+    @asynccontextmanager
+    async def stream(self, method, url, *, headers, content=None, cookies=None):
+        # Use the transport directly so HTTPX doesn't log private URLs or retain cookies.
+        request = httpx.Request(
+            method, url, headers=HEADERS | headers, content=content,
+            extensions={"timeout": self.timeout.as_dict()},
+        )
+        if cookies is not None:
+            cookies.set_cookie_header(request)
+        response = await self.handle_async_request(request)
+        try:
+            response.request = request
+            if cookies is not None:
+                cookies.extract_cookies(response)
+            yield response
+        finally:
+            await response.aclose()
+
+
+# --- page state and pagination ---
+
+
+def _inspect(page):
+    if page.status != 200 or page.content_type not in ("text/html", "application/xhtml+xml"):
+        return page, None
+    tree = LexborHTMLParser(page.text)
+    visible = tree.clone()
+    visible.strip_tags(["script", "style", "template"])
+    text = " ".join(visible.body.text(separator=" ").split()) if visible.body else ""
+    heading = tree.css_first("h1") or tree.css_first("title")
+    label = " ".join(heading.text().split()) if heading else text
+    short = len(text) < SHORT_PAGE_CHARS
+    if LOGIN_WALL.search(text) or short and (
+        tree.css_first("input[type=password]") or LOGIN_PROMPT.search(text)
+        or re.fullmatch(r"(?:sign in|log ?in|authentication) (?:required|to continue)", label, re.I)
+        or re.fullmatch(r"(?:sign in|log ?in)", text, re.I)
+    ):
+        return replace(page, status=401), None
+    missing = r"(?:error )?404(?:\b.*)?|(?:(?:this )?page |thread |article )?not found[.!]?"
+    if short and re.fullmatch(missing, label, re.I):
+        return replace(page, status=404), None
+    shell = r"loading[. …]*|(?:please |you need to )?enable javascript.*|something went wrong[.!]?"
+    if not text or re.fullmatch(shell, text, re.I):
+        return replace(page, truncated=True), None
+    return page, tree
+
+
+PAGE_PARAM = re.compile(r"page|p|pg|paged|page_?(?:no|num|number)|start|offset|skip|cursor|after", re.I)
+PAGE_PATH = re.compile(r"/(?:page[/-]?|p)?\d+/?$", re.I)
+
+
+def _same_document(first: str, target: str) -> bool:
+    """True for page 2 of a thread or list. False for a "next" link to another chapter."""
+    a, b = urlsplit(first), urlsplit(target)
+
+    def other_params(parts):
+        return sorted(pair for pair in parse_qsl(parts.query) if not PAGE_PARAM.fullmatch(pair[0]))
+
+    if _origin(first) != _origin(target) or other_params(a) != other_params(b):
+        return False
+    if a.path.rstrip("/") == b.path.rstrip("/"):
+        return a.query != b.query
+    return PAGE_PATH.sub("", b.path) in (a.path.rstrip("/"), re.sub(r"/page[/-]?1/?$", "", a.path))
+
+
+def _next(tree, url, first_url):
+    link = tree.css_first('a[rel~=next][href], link[rel~=next][href]')
+    if not link:
+        current = tree.css_first('[aria-current=page], .pagination .active')
+        for node in tree.css("a[href]"):
+            label = node.attributes.get("aria-label") or node.text().strip()
+            if re.fullmatch(r"next(?: page)?[ »›→>]*", label, re.I):
+                link = node
+                break
+            if label.isdecimal() and len(label) < 8:
+                if current and current.text().strip() == str(int(label) - 1):
+                    link = node
+                    break
+    if link:
+        target = check_url(urljoin(url, link.attributes["href"] or ""))
+        if _same_document(first_url, target):
+            return target
+
+
+# --- fetch ---
+
+
 class Fetcher:
     def __init__(
         self,
@@ -238,24 +345,8 @@ class Fetcher:
         self._timeout_s = timeout_s
         self._max_bytes = max_bytes
         self._cache = _Cache(cache_ttl_s, CACHE_MAX_BYTES)
-        transport = httpx.AsyncHTTPTransport(trust_env=False)
-        # httpx has no public way to set the network backend; httpx is pinned for this.
-        transport._pool = httpcore.AsyncConnectionPool(
-            ssl_context=httpx.create_ssl_context(trust_env=False),
-            max_connections=50,
-            max_keepalive_connections=20,
-            keepalive_expiry=15.0,
-            network_backend=GuardedBackend(test_allow),
-        )
-        self._client = httpx.AsyncClient(
-            transport=transport,
-            trust_env=False,
-            follow_redirects=False,
-            headers=HEADERS,
-            timeout=httpx.Timeout(timeout_s, connect=CONNECT_TIMEOUT_S),
-            # Never keep cookies: one request's session must not leak into another.
-            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
-        )
+        self._test_allow = test_allow
+        self._client = GuardedClient(test_allow, timeout_s)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -278,21 +369,20 @@ class Fetcher:
         deadline = time.monotonic() + self._timeout_s
         try:
             async with asyncio.timeout(self._timeout_s + 0.5):
+                if account and account.login_url:
+                    account = replace(account, login_url=check_url(urljoin(url, account.login_url)))
                 cookie = account.cookie if account else ""
-                if account and not cookie and account.username and self._authenticator:
-                    cookie = await self._authenticator.cookie_for(account)
-                target = url
-                for _ in range(MAX_REDIRECTS + 1):
-                    headers = {}
-                    if cookie and account_applies(account, url, target):
-                        headers["Cookie"] = cookie
-                    async with self._client.stream("GET", target, headers=headers) as response:
-                        location = response.headers.get("location")
-                        if response.is_redirect and location:
-                            target = check_url(urljoin(target, location))
-                            continue
-                        return await self._read(target, response, deadline)
-                raise EngineError("not_found", "The page redirects too many times.")
+                jar = None
+                auth = self._authenticator
+                if account and not cookie and account.username and auth:
+                    if account.login_url and hasattr(auth, "session_for"):
+                        jar = await auth.session_for(account, self._test_allow)
+                    else:
+                        cookie = await auth.cookie_for(account)
+                page = await self._pages(url, account, cookie, jar, deadline)
+                if jar is not None and page.status == 401:
+                    auth.forget(account, self._test_allow, jar)
+                return page
         except BlockedAddress as exc:
             raise EngineError(
                 "blocked", "Private and local network addresses are not allowed."
@@ -304,13 +394,66 @@ class Fetcher:
         except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
             raise EngineError("internal", "The page could not be fetched.") from exc
 
-    async def _read(self, url: str, response: httpx.Response, deadline: float) -> FetchedPage:
+    async def _get(self, url, account, cookie, jar, deadline, remaining):
+        target = url
+        for _ in range(MAX_REDIRECTS + 1):
+            allowed = account_applies(account, url, target)
+            headers = {"Cookie": cookie} if allowed and cookie else {}
+            async with self._client.stream(
+                "GET", target, headers=headers, cookies=jar if allowed else None
+            ) as response:
+                if response.has_redirect_location:
+                    target = check_url(urljoin(target, response.headers["location"]))
+                    continue
+                return await self._read(target, response, deadline, remaining)
+        raise EngineError("not_found", "The page redirects too many times.")
+
+    async def _pages(self, url, account, cookie, jar, deadline):
+        first = await self._get(url, account, cookie, jar, deadline, self._max_bytes)
+        first, tree = _inspect(first)
+        if not tree or first.truncated or _origin(url) != _origin(first.url):
+            return first
+        seen = {url, first.url}
+        remaining = self._max_bytes - len(first.raw)
+        current = first.url
+        parts = []
+        try:
+            while target := _next(tree, current, first.url):
+                if target in seen:
+                    break
+                if remaining <= 0 or len(parts) >= MAX_PAGES - 1:
+                    first = replace(first, truncated=True)
+                    break
+                async with asyncio.timeout(max(0.1, deadline - time.monotonic())):
+                    page = await self._get(target, account, cookie, jar, deadline, remaining)
+                page, tree = _inspect(page)
+                if page.url in seen:
+                    break
+                if not tree or page.truncated or _origin(page.url) != _origin(first.url):
+                    first = replace(first, truncated=True, status=401 if page.status == 401 else 200)
+                    break
+                seen.update((target, page.url))
+                current = page.url
+                remaining -= len(page.raw)
+                parts.append((tree.css_first("main") or tree.body).inner_html)
+        except (EngineError, httpx.HTTPError, BlockedAddress, TimeoutError, ValueError):
+            first = replace(first, truncated=True)  # keep the pages that did arrive
+        if not parts:
+            return first
+        html = LexborHTMLParser(first.text)
+        container = html.css_first("main") or html.body
+        container.inner_html += "\n" + "\n".join(parts)
+        return replace(first, text=html.html)
+
+    async def _read(
+        self, url: str, response: httpx.Response, deadline: float, remaining: int
+    ) -> FetchedPage:
         header = response.headers.get("content-type", "")
         content_type = header.split(";")[0].strip().lower()
         if content_type and not (
             content_type.startswith("text/")
             or content_type in TEXT_TYPES
-            or content_type == PDF
+            or content_type in (PDF, UNKNOWN)
             or content_type.endswith(("+json", "+xml"))
         ):
             raise EngineError("unsupported", "This content type is not supported yet.")
@@ -320,8 +463,8 @@ class Fetcher:
             async with asyncio.timeout(max(0.1, deadline - time.monotonic())):
                 async for chunk in response.aiter_bytes():
                     body += chunk
-                    if len(body) > self._max_bytes:
-                        del body[self._max_bytes :]
+                    if len(body) > remaining:
+                        del body[remaining:]
                         truncated = True
                         break
         except (TimeoutError, httpx.TimeoutException):
@@ -329,6 +472,10 @@ class Fetcher:
                 raise
             truncated = True  # return what arrived; the reply carries a "partial" warning
         raw = bytes(body)
+        if raw.startswith(b"%PDF-"):
+            content_type = PDF
+        elif content_type == UNKNOWN:
+            raise EngineError("unsupported", "This content type is not supported yet.")
         text = "" if content_type == PDF else decode(raw, header, truncated)
         if not content_type:
             content_type = "text/html" if "<" in text[:1000] else "text/plain"

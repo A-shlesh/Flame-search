@@ -113,7 +113,9 @@ slices in order until one holds the exact answer. To print the table:
   can be left out as clutter.
 
 - Scanned PDFs have no text to read and give an error. Charts drawn inside a PDF give only their
-  labels. PDFs over 10 MB are refused, as are those served as `application/octet-stream`.
+  labels. PDFs over 10 MB are refused.
+- Attacks on the agent are recognised in English only. An attack placed straight after a line like
+  "Example attack:" on a page about prompt injection is kept, with a warning.
 - Token counts are estimates (about four bytes per token).
 - The contract allows 60 seconds for "designated large sources", but requests don't mark them,
   so every call stops at `TIME_BUDGET_S` (18 by default).
