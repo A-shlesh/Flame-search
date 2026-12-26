@@ -285,6 +285,8 @@ def _rows(lines: list[str], query: str) -> set[int]:
         best = max(scores[1:], default=0)
         order = sorted(range(1, len(lines)), key=lambda n: -scores[n])
         named = [n for n in order if n not in top and scores[n] >= 0.6 * best][:FEW_ROWS]
+    if named and not any(cell.strip() for n in named for cell in _cells(lines[n])[1:]):
+        return _with_group(lines, top | set(named))  # only headings were named
     chosen = top | set(named)
     for number in named:
         above = number - 1
@@ -292,7 +294,7 @@ def _rows(lines: list[str], query: str) -> set[int]:
             above -= 1
         if above > 0:
             chosen.add(above)
-    return _with_group(lines, chosen)
+    return chosen
 
 
 ONLY_DATE = re.compile(r"(?:[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4}|\d{4}-\d\d-\d\d):?")
