@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -21,8 +22,10 @@ from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
 from .search import known_topics, role_topics
-from .sources import article_url, as_of, asked_release, is_encyclopedic, known_pages, names
+from .sources import HOSTING, article_url, as_of, asked_release, is_encyclopedic, known_pages, names
 from .models import Candidate, Document, Hit, QueryContext, Slice
+
+log = logging.getLogger("engine")
 
 K1, B = 1.2, 0.75
 STOPWORDS = frozenset(
@@ -203,6 +206,7 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
         relevant = coverage >= len(terms) / 2
         topic = terms <= title_terms or (item.trust == 0.95 and relevant)
         exact = bool(topic and wanted and edition[:len(wanted)] == wanted)
+        exact = exact or bool(wanted and item.trust == 0.95 and _version_score(hit, query) >= 3)
         if year:
             named = YEAR.search(hit.title) or YEAR.search(path)
             exact = topic and (named[0] if named else (hit.date or "")[:4]) == year[0]
@@ -450,12 +454,15 @@ def _product_score(hit: Hit, context: QueryContext) -> float:
         return 0
     parts = urlsplit(hit.url)
     words = set(tokenize(" ".join(asked)))
+    topics = set(tokenize(" ".join(known_topics(context.role))))
     named = words & set(tokenize(f"{hit.title} {parts.hostname} {parts.path}".replace("_", " ")))
     score = 5 * len(named) / len(words) - 3
     folders = parts.path.lower().split("/")[:-1]
     score += 1.5 * (asked[0].split()[-1].lower() in folders)
+    manual = re.match(r"(?:docs|learn|developers?)\.", parts.hostname or "")
+    score += 3 * bool(manual and words & set(folders[:3]))
+    score += 1.5 * bool(topics & set(tokenize(parts.path.rstrip("/").rsplit("/", 1)[-1])))
     title = set(tokenize(_subject_title(hit))) - STOPWORDS
-    topics = set(tokenize(" ".join(known_topics(context.role))))
     score += 2 * bool(title & topics) - 0.1 * min(len(title - topics - words), 10)
     if re.search(r"\bblogs?\b|\bnews\b|\bchangelog\b|\bpress\b", f"{parts.hostname} {parts.path}", re.I):
         score -= 2
@@ -468,7 +475,7 @@ def _article_score(title: str, body: str, query: str, others: Sequence[str]) -> 
     plain = re.sub(r"\W+", "", name).lower()
     mentions = sum(plain in re.sub(r"\W+", "", text[:6000]).lower() for text in others)
     asked = _name_words(name) <= _name_words(query)
-    score = (0.3 if asked else 0.8) * min(mentions, 5)
+    score = (0.6 if asked else 0.8) * min(mentions, 5)
     if re.search(r"\bbirth|\bborn\b", query, re.I):
         score += 3 if LIFE.search(body[:1500]) else -3
     if re.match(r"(?:List|Lists|Index|Outline) of |\d{4} in ", name) and not re.search(r"\blist\b", query, re.I):
@@ -514,7 +521,10 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
     if release := asked_release(query):
         host, last = urlsplit(hit.url).hostname or "", urlsplit(hit.url).path.rstrip("/").rsplit("/", 1)[-1]
         if _is_release_page(hit, release.version):
-            own = 6 if f".{host}".endswith(f".{release.site}") else 0  # also true if the site is not known
+            if release.site:
+                own = 6 * f".{host}".endswith(f".{release.site}")
+            else:
+                own = 6 * (_evidence(hit, "", query)[0] == 0.95)
             days = {_stamp(text) for text in FULL_DATE.findall(body[:3000])} | {hit.date}
             return 5 + own + 2 * bool(days & {release.day}) + 3 * _names_version(last, release.version)
         if _title_version(hit, False):
@@ -561,6 +571,8 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
     if SOCIAL.search(urlsplit(hit.url).hostname or ""):
         score -= 8
     score += _version_score(hit, query)
+    if UNOFFICIAL_COPY.search(urlsplit(hit.url).hostname or "") and not _is_foreign(query):
+        score -= 5  # a test or regional copy of the maker's site
     if is_encyclopedic(query) and not ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
         score -= 2.5 * bool(COPYIST.search(urlsplit(hit.url).hostname or ""))
     if re.search(r"[?&](?:q|query|search)=", hit.url):
@@ -960,6 +972,7 @@ def _is_publisher(brand: str, query: str) -> bool:
     return bool({brand, core} & names)
 
 
+UNOFFICIAL_COPY = re.compile(r"(?:^|[.-])(?:sandbox|staging|stage|preview)[.-]|\.cn$", re.I)
 ENCYCLOPEDIA = re.compile(r"(?:^|\.)(?:en\.wikipedia\.org|britannica\.com)$")
 COPYIST = re.compile(  # sites that repeat reference works, or answer homework and quizzes
     r"(?:wiki|pedia|baike)(?!.*\.gov$)|trivia|quiz|homework|answers?\b|stud(?:y|ies)|essay|tutor|facts?\b"
@@ -1004,6 +1017,9 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
         return 0.95, "The original text, at its public address."
     if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query) or _short_names(query) & set(labels[:-1]):
         return 0.95, "Official: from a government or the publisher named in the search."
+    capitals = {word.lower() for name in names(query) for word in name.split()}
+    if len(labels) == 3 and labels[0] in capitals and labels[1] not in HOSTING:
+        return 0.95, "The product's own site."
     if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
         return 0.8, "Encyclopedia article."
     listed = bool(LISTING.search(hit.title))
@@ -1099,12 +1115,16 @@ def _role_reason(terms: set[str]) -> str:
 
 # --- a short list ---
 
-MOST = 5  # results in a reply, when no first result stands out
+MOST = 3  # results in a reply, when no first result stands out
 
 
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
     """The few pages worth reading, best first."""
-    readings = await asyncio.to_thread(_readings, found, context)
+    try:
+        readings = await asyncio.to_thread(_readings, found, context)
+    except Exception as exc:  # the order without the model still stands
+        log.error("Reading results failed: %s", type(exc).__name__)
+        readings = []
     return _shortlist(order_candidates(found, context, readings), found, context)
 
 
@@ -1133,17 +1153,18 @@ def _readings(found: list[Candidate], context: QueryContext) -> list[float]:
         if article and best is not slices[0]:
             passages.append((False, i, slices[0]))  # its first lines say what it is about
     passages.sort(key=lambda item: item[0])
-    texts = [f"{found[i].hit.title}\n{rerank.passage(item, query)}" for _, i, item in passages]
-    try:
-        scores = reader.score(query, texts, time.monotonic() + READ_S)
-    except Exception:  # the order without the model still stands
-        return nothing
+    texts = [
+        item.text if len(item.text) < SHORT else f"{found[i].hit.title}\n{rerank.passages(item, query)[0]}"
+        for _, i, item in passages
+    ]
+    scores = reader.score(query, texts, time.monotonic() + READ_S)
     for (_, i, _), score in zip(passages, scores):
         nothing[i] = max(nothing[i], 1 / (1 + math.exp(-score / 3)))
     return nothing
 
 
-READ_S = 0.9
+READ_S = 1.5
+SHORT = 1500  # letters of a text the model can take in from its start
 
 
 def _edition_free(url: str) -> str:
@@ -1179,6 +1200,8 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
     for item in ordered:
         c = pages[item.hit.url]
         body = " ".join(s.text for s in c.doc.slices) if c.doc else ""
+        if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
+            continue  # a manual of another version
         if item is not first and (item.trust <= 0.2 or not c.doc or _translated(item.hit, body, query)):
             continue
         address, words = _edition_free(item.hit.url), _shingles(body)

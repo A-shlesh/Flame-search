@@ -10,6 +10,7 @@ Only the query's words are sent out. The engine still opens and checks every pag
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 import time
 from collections import Counter, OrderedDict
@@ -164,7 +165,7 @@ class Encyclopedia:
     @staticmethod
     def pages(titles: list[str], notes: dict[str, str] | None = None) -> list[Hit]:
         def snippet(title: str) -> str:
-            return re.sub(r"<[^>]+>", "", (notes or {}).get(title, ""))
+            return html.unescape(re.sub(r"<[^>]+>", "", (notes or {}).get(title, "")))
 
         return [
             Hit(article_url(title), title, snippet(title))
@@ -173,16 +174,17 @@ class Encyclopedia:
 
 
 def named_by_results(query: str, hits: list[Hit]) -> list[str]:
-    """Up to two names that several results mention and the query doesn't: often the answer's subject."""
+    """Up to three names that several results mention and the query doesn't: often the answer's subject."""
     asked = set(re.findall(r"\w+", query.lower()))
     counts: Counter[str] = Counter()
     for hit in hits:
         titled = {name for part in re.split(r"[|:,(–—]| - ", hit.title) for name in names(_spaced(part))}
         for name in titled | set(names(_spaced(hit.snippet))):
+            name = re.sub(r"^The ", "", name)
             words = name.split()
             if 2 <= len(words) <= 4 and not set(re.findall(r"\w+", name.lower())) <= asked:
-                counts[name] += 2 if name in titled else 1
-    return [name for name, count in counts.most_common(2) if count >= 4]
+                counts[name] += 2 if {name, f"The {name}"} & titled else 1
+    return [name for name, count in counts.most_common(3) if count >= 4]
 
 
 def _spaced(text: str) -> str:
@@ -191,6 +193,10 @@ def _spaced(text: str) -> str:
 
 
 # --- releases ---
+
+HOSTING = frozenset(
+    "github gitlab readthedocs blogspot wordpress medium substack vercel netlify pages web herokuapp".split()
+)
 
 AS_OF = re.compile(r"\bas of ([A-Z][a-z]+ \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})")
 
@@ -313,7 +319,8 @@ class Releases:
             series = tuple(s for s in found["releases"] if s.get("name") and s.get("releaseDate"))
         except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError):
             return None
-        product = Product(name, ".".join(home.split(".")[-2:]), series)
+        shared = HOSTING & set(home.split("."))  # such as a project page on GitHub
+        product = Product(name, "" if shared else ".".join(home.split(".")[-2:]), series)
         self._known[key] = (time.monotonic(), product)
         return product
 

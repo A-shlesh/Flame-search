@@ -7,7 +7,7 @@ import pytest
 
 from engine.models import EngineError, Hit
 from engine.sources import (
-    WithSources, as_of, asked_release, is_encyclopedic, known_pages, named_by_results, names, release_in_titles,
+    Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, known_pages, named_by_results, names,
 )
 
 
@@ -72,9 +72,11 @@ def test_a_name_most_results_mention_is_a_candidate():
 def test_release_from_result_titles_respects_the_day():
     query = "previous to newest Fern 3.x release as of June 1, 2025"
     titles = ("Fern Release 3.51.0 On 2025-07-01", "Fern Release 3.50.0 On 2025-05-29", "Fern Release 3.49.2 On 2025-05-07")
-    release = release_in_titles(query, [Hit("https://fern.test/", title) for title in titles])
+    hits = [Hit("https://fern.test/", title) for title in titles]
+    release = find_release(query, Product("Fern", "fern.test", ()), hits)
     assert as_of(query) == "2025-06-01"
     assert (release.name, release.version) == ("Fern", "3.49") and asked_release(query) == release
+    assert find_release(query, Product("Fern", "fern.test", ()), hits[:2]).version == "3.49"
 
 
 # --- everything together ---
@@ -84,8 +86,8 @@ class Web:
     def __init__(self, *hits, error=None):
         self.hits, self.error, self.asked = list(hits), error, []
 
-    async def search(self, query, limit, max_age_days):
-        self.asked.append(query)
+    async def search(self, query, limit, max_age_days, sites=()):
+        self.asked.append((query, *sites))
         if self.error:
             raise self.error
         return self.hits
@@ -118,8 +120,8 @@ def test_articles_join_the_web_results_and_only_the_query_is_sent():
 
     web = Web(Hit("https://a.test/", "A"))
     (first, again), seen = run(web, "Fern Bridge history", "Fern Bridge history", reply=reply)
-    assert [hit.url for hit in first] == ["https://a.test/", "https://en.wikipedia.org/wiki/Fern_Bridge"]
-    assert first[1].snippet == "A bridge" and again == first
+    assert [hit.url for hit in first] == ["https://en.wikipedia.org/wiki/Fern_Bridge", "https://a.test/"]
+    assert first[0].snippet == "A bridge" and again == first
     assert len(seen) == 1 and "@" not in seen[0].headers["User-Agent"]
     assert seen[0].url.params["srsearch"] == "Fern OR Bridge OR history"
 
@@ -147,17 +149,35 @@ def test_a_failed_web_search_still_gives_the_known_page():
         run(Web(error=down), "Fern database connection pool")
 
 
-def test_newest_question_searches_for_that_very_release():
-    series = [
-        {"cycle": "5.2", "releaseDate": "2025-04-02", "lts": True},
-        {"cycle": "5.1", "releaseDate": "2024-08-07", "lts": False},
-        {"cycle": "4.2", "releaseDate": "2023-04-03", "lts": True},
-        {"cycle": "6.2", "releaseDate": "2027-04-01", "lts": True},
-    ]
+def test_newest_question_searches_the_projects_own_site_for_that_very_release():
+    def release(name, day, lts=False):
+        link = f"https://docs.fern.test/en/{name}/releases/{name}.7/"
+        return {"name": name, "releaseDate": day, "isLts": lts, "latest": {"name": f"{name}.7", "link": link}}
+
+    product = {
+        "links": {"releasePolicy": "https://www.fern.test/download"},
+        "releases": [
+            release("6.2", "2027-04-01", True), release("5.2", "2025-04-02", True),
+            release("5.1", "2024-08-07"), release("4.2", "2023-04-03", True),
+        ],
+    }
 
     def reply(request):
-        return httpx.Response(200, json=series) if request.url.path.endswith("/fern.json") else httpx.Response(404)
+        found = request.url.path == "/api/v1/products/fern/"
+        return httpx.Response(200, json={"result": product}) if found else httpx.Response(404)
 
     web = Web()
-    run(web, "Fern latest LTS series as of May 1, 2025", "Fern previous to latest LTS series as of May 1, 2025", reply=reply)
-    assert web.asked[1::2] == ["Fern 5.2 released April 2025 announcement", "Fern 4.2 released April 2023 announcement"]
+    questions = ("Fern latest LTS series as of May 1, 2025", "Fern previous to latest LTS series as of May 1, 2025")
+    pages, _ = run(web, *questions, reply=reply)
+    assert web.asked[1::2] == [
+        ("Fern 5.2 released April 2025 announcement", "fern.test"),
+        ("Fern 4.2 released April 2023 announcement", "fern.test"),
+    ]
+    assert [found[0].url for found in pages] == [
+        "https://docs.fern.test/en/5.2/releases/5.2/", "https://docs.fern.test/en/4.2/releases/4.2/"]
+
+
+def test_an_archived_copy_leads_to_the_live_page():
+    copy = Hit("https://archive.test/web/20250101000000/https://fern.test/news", "Fern news")
+    (hits,), _ = run(Web(copy), "Fern database connection pool")
+    assert [hit.url for hit in hits] == [copy.url, "https://fern.test/news"]
