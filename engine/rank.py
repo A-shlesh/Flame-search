@@ -124,7 +124,7 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
         if terms:
             why += " Covers " + ", ".join(sorted(terms)) + "."
         identifiers = re.findall(r"\b[\w.-]*\d[\w.-]*\b", context.query.lower())
-        exact = sum(identifier in text.lower() for identifier in set(identifiers))
+        exact = sum(bool(re.search(r"(?<![\w.-])" + re.escape(identifier) + r"(?![\w.-])", text, re.I)) for identifier in set(identifiers))
         score = match / best + 2 * trust + min(len(terms), 4) * 0.5 + min(exact, 3) * 0.3
         ranked.append((score, RankedHit(c.hit, trust, why[:300])))
     return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])]
@@ -133,12 +133,12 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
 def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     host = (urlsplit(hit.url).hostname or "").lower()
     measured = re.search(r"\bwe (measured|tested|ran|observed)\b", body, re.I)
-    if measured and re.search(r"\d+(?:\.\d+)?\s*(?:ms|seconds?|hours?|kg|mb|%)", body, re.I):
+    if measured and re.search(r"\d+(?:\.\d+)?\s*(?:ms|seconds?|hours?|kg|mb\b|%)", body, re.I):
         return 0.9, "Reports first-hand measurements with units."
     if re.search(r"affiliate (?:link|commission)|top 10", hit.title + " " + body, re.I):
         return 0.3, "Contains an affiliate disclosure or a ranked list."
     names = set(tokenize(query)) - STOPWORDS
-    if host.endswith((".gov", ".gov.uk")) or names.intersection(host.split(".")[:-1]):
+    if host.endswith((".gov", ".gov.uk")) or names.intersection(host.split(".")[-2:-1]):
         return 0.8, "Published by a government or a domain named in the query."
     return 0.5, "Page opened successfully. Source authority is unconfirmed."
 
