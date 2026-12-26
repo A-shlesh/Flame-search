@@ -118,6 +118,9 @@ def test_browser_timeout_keeps_partial_shell(app, monkeypatch):
         try:
             page = await fetcher.fetch(app.url + "/app")
             assert page.truncated and "Loading..." in page.text
+            monkeypatch.setattr(renderer, "run", None)  # a second try would now fail loudly
+            again = await fetcher.fetch(app.url + "/app")
+            assert again.truncated and "Loading..." in again.text
         finally:
             await fetcher.aclose()
 

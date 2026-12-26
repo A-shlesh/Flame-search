@@ -40,6 +40,8 @@ def _form(html, account):
 
 # --- sessions ---
 
+LOGIN_TIMEOUT_S = 8.0  # leaves time to load the page itself
+
 
 class FormLogin:
     def __init__(self):
@@ -62,7 +64,7 @@ class FormLogin:
                 self.sessions.move_to_end(key)
                 return saved[1]
             jar = httpx.Cookies()
-            async with GuardedClient(test_allow, 12) as client:
+            async with asyncio.timeout(LOGIN_TIMEOUT_S), GuardedClient(test_allow, 12) as client:
                 if await _login(client, account, jar):
                     self.sessions[key] = time.monotonic() + 300, jar
                     if len(self.sessions) > 128:

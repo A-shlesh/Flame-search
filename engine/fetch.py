@@ -34,6 +34,11 @@ MAX_BYTES = 10_000_000
 MAX_REDIRECTS = 8
 MAX_PAGES = 50
 CONNECT_TIMEOUT_S = 5.0
+DNS_RETRY_S = 1.0  # a lost DNS packet costs 5 seconds unless we ask again
+READ_TIMEOUT_S = 7.0  # the longest silence we accept
+ANSWER_TIMEOUT_S = 8.0  # from the first connection to the final page's headers, redirects included
+LATER_PAGES_S = 6.0  # for joining pages 2, 3 and so on
+MAX_REFRESH_BYTES = 5000  # a page that only sends you elsewhere is tiny
 CACHE_TTL_S = 120.0
 CACHE_MAX_BYTES = 64_000_000
 HEADERS = {
@@ -43,7 +48,6 @@ HEADERS = {
     "Accept-Encoding": "gzip, deflate",
 }
 PDF = "application/pdf"
-UNKNOWN = "application/octet-stream"  # some sites send PDFs like this
 TEXT_TYPES = ("application/json", "application/xhtml+xml", "application/xml")
 
 
@@ -79,6 +83,23 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+async def _lookup(host, port):
+    """Resolve a host, asking again while there is no answer. The first answer wins."""
+    asks = []
+    try:
+        for wait in (DNS_RETRY_S, DNS_RETRY_S, None):
+            question = asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            asks.append(asyncio.ensure_future(question))
+            done, _ = await asyncio.wait(
+                asks, timeout=wait, return_when=asyncio.FIRST_COMPLETED
+            )
+            if done:
+                return done.pop().result()
+    finally:
+        for ask in asks:
+            ask.cancel()
+
+
 class GuardedBackend(httpcore.AsyncNetworkBackend):
     """Resolve, check and connect in one step, so DNS can't change after the check.
 
@@ -92,9 +113,7 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         try:
             async with asyncio.timeout(timeout):
-                found = await asyncio.get_running_loop().getaddrinfo(
-                    host, port, type=socket.SOCK_STREAM
-                )
+                found = await _lookup(host, port)
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout("DNS lookup timed out") from exc
         except (OSError, UnicodeError) as exc:
@@ -103,10 +122,13 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
         if (host, port) not in self._test_allow and not all(map(is_public, addresses)):
             raise BlockedAddress
         failure: Exception = httpcore.ConnectError("Host has no address")
+        end = time.monotonic() + (timeout or CONNECT_TIMEOUT_S)
         for address in addresses:
+            # Every address but the last gets half the time left, so a dead one can't use it all.
+            left = max(0.1, end - time.monotonic()) / (1 if address == addresses[-1] else 2)
             try:
                 return await self._inner.connect_tcp(
-                    address, port, timeout, local_address, socket_options
+                    address, port, left, local_address, socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
@@ -243,7 +265,9 @@ class _Cache:
 
 class GuardedClient(httpx.AsyncHTTPTransport):
     def __init__(self, test_allow, timeout_s):
-        self.timeout = httpx.Timeout(timeout_s, connect=CONNECT_TIMEOUT_S)
+        self.timeout = httpx.Timeout(
+            timeout_s, connect=CONNECT_TIMEOUT_S, read=min(timeout_s, READ_TIMEOUT_S)
+        )
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
             max_connections=50,
@@ -261,7 +285,12 @@ class GuardedClient(httpx.AsyncHTTPTransport):
         )
         if cookies is not None:
             cookies.set_cookie_header(request)
-        response = await self.handle_async_request(request)
+        try:
+            response = await self.handle_async_request(request)
+        except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+            if method != "GET":
+                raise
+            response = await self.handle_async_request(request)  # the site closed an idle connection
         try:
             response.request = request
             if cookies is not None:
@@ -274,8 +303,14 @@ class GuardedClient(httpx.AsyncHTTPTransport):
 # --- page state and pagination ---
 
 
+BOT_CHECK = re.compile(
+    r"just a moment\W*|cookies must be enabled|(?:checking|verifying) (?:you|your browser)\b.*"
+    r"|verify (?:that )?you are (?:a )?human\b.*|are you a robot\b.*", re.I
+)
+
+
 def _inspect(page):
-    if page.status != 200 or page.content_type not in ("text/html", "application/xhtml+xml"):
+    if not 200 <= page.status < 300 or page.content_type not in ("text/html", "application/xhtml+xml"):
         return page, None
     tree = LexborHTMLParser(page.text)
     visible = tree.clone()
@@ -284,6 +319,10 @@ def _inspect(page):
     heading = tree.css_first("h1") or tree.css_first("title")
     label = " ".join(heading.text().split()) if heading else text
     short = len(text) < SHORT_PAGE_CHARS
+    if short and BOT_CHECK.fullmatch(label):
+        raise EngineError("blocked", "The site asks for a browser check before it answers.")
+    if page.status != 200:
+        return page, None
     if LOGIN_WALL.search(text) or short and (
         tree.css_first("input[type=password]") or LOGIN_PROMPT.search(text)
         or re.fullmatch(r"(?:sign in|log ?in|authentication) (?:required|to continue)", label, re.I)
@@ -294,7 +333,7 @@ def _inspect(page):
     if short and re.fullmatch(missing, label, re.I):
         return replace(page, status=404), None
     shell = r"loading[. …]*|(?:please |you need to )?enable javascript.*|something went wrong[.!]?"
-    if not text or re.fullmatch(shell, text, re.I):
+    if not text or short and re.fullmatch(shell, text, re.I):
         return replace(page, truncated=True), None
     return page, tree
 
@@ -317,23 +356,49 @@ def _same_document(first: str, target: str) -> bool:
     return PAGE_PATH.sub("", b.path) in (a.path.rstrip("/"), re.sub(r"/page[/-]?1/?$", "", a.path))
 
 
-def _next(tree, url, first_url):
-    link = tree.css_first('a[rel~=next][href], link[rel~=next][href]')
-    if not link:
-        current = tree.css_first('[aria-current=page], .pagination .active')
-        for node in tree.css("a[href]"):
-            label = node.attributes.get("aria-label") or node.text().strip()
-            if re.fullmatch(r"next(?: page)?[ »›→>]*", label, re.I):
-                link = node
-                break
-            if label.isdecimal() and len(label) < 8:
-                if current and current.text().strip() == str(int(label) - 1):
-                    link = node
-                    break
-    if link:
-        target = check_url(urljoin(url, link.attributes["href"] or ""))
+def _starts_later(url):
+    """True if the URL itself asks for page 2 or later."""
+    return any(
+        PAGE_PARAM.fullmatch(name) and value not in ("0", "1")
+        for name, value in parse_qsl(urlsplit(url).query)
+    )
+
+
+def _next(tree, url, first_url, number):
+    """The next page of the same document, which would be page `number`, or None."""
+    links = tree.css('a[rel~=next][href], link[rel~=next][href]')
+    current = tree.css_first('[aria-current=page], .pagination .active')
+    named = rf"(?:go to )?page {number}(?: of \d+)?"
+    for node in tree.css("a[href]"):
+        label = " ".join((node.attributes.get("aria-label") or node.text()).split())
+        if re.fullmatch(r"next(?: page)?[ »›→>]*", label, re.I):
+            links.append(node)
+        elif label.isdecimal() and len(label) < 8:
+            if current and current.text().strip() == str(int(label) - 1):
+                links.append(node)
+        elif re.fullmatch(named, label, re.I) and not _starts_later(first_url):
+            links.append(node)
+    for link in links:
+        try:
+            target = check_url(urljoin(url, link.attributes["href"] or ""))
+        except (EngineError, ValueError):
+            continue
         if _same_document(first_url, target):
             return target
+
+
+def _refresh(page):
+    """Where a tiny page sends every reader with <meta http-equiv=refresh>, or None."""
+    if page.content_type != "text/html" or len(page.raw) > MAX_REFRESH_BYTES:
+        return None
+    tree = LexborHTMLParser(page.text)
+    tree.strip_tags(["noscript"])
+    for node in tree.css("meta[http-equiv][content]"):
+        if (node.attributes["http-equiv"] or "").lower() == "refresh":
+            rule = r"\s*[0-5](?:\.\d*)?\s*[;,]\s*url\s*=\s*[\"']?([^\"']+)[\"']?\s*"
+            if found := re.fullmatch(rule, node.attributes["content"] or "", re.I):
+                target = check_url(urljoin(page.url, found.group(1).strip()))
+                return target if target != page.url else None
 
 
 # --- fetch ---
@@ -429,29 +494,41 @@ class Fetcher:
 
     async def _get(self, url, account, cookie, jar, deadline, remaining):
         target = url
+        answer_by = min(deadline, time.monotonic() + ANSWER_TIMEOUT_S)
+        visitor = httpx.Cookies() if account is None else None  # some redirects need their cookie
         for _ in range(MAX_REDIRECTS + 1):
             allowed = account_applies(account, url, target)
             headers = {"Cookie": cookie} if allowed and cookie else {}
-            async with self._client.stream(
-                "GET", target, headers=headers, cookies=jar if allowed else None
-            ) as response:
+            async with (
+                asyncio.timeout(max(0.1, answer_by - time.monotonic())) as waiting,
+                self._client.stream(
+                    "GET", target, headers=headers, cookies=jar if allowed else visitor
+                ) as response,
+            ):
                 if response.has_redirect_location:
                     target = check_url(urljoin(target, response.headers["location"]))
                     continue
-                return await self._read(target, response, deadline, remaining)
+                waiting.reschedule(None)  # it answered; _read has its own limit
+                page = await self._read(target, response, deadline, remaining)
+            if page.status == 200 and (refresh := _refresh(page)):
+                target = refresh
+                continue
+            return page
         raise EngineError("not_found", "The page redirects too many times.")
 
     async def _pages(self, url, account, cookie, jar, deadline):
         first = await self._get(url, account, cookie, jar, deadline, self._max_bytes)
         first, tree = _inspect(first)
-        if not tree or first.truncated or _origin(url) != _origin(first.url):
+        moved = _origin(url) != _origin(first.url)
+        if not tree or first.truncated or account and moved:
             return first
         seen = {url, first.url}
         remaining = self._max_bytes - len(first.raw)
         current = first.url
         parts = []
+        deadline = min(deadline, time.monotonic() + LATER_PAGES_S)
         try:
-            while target := _next(tree, current, first.url):
+            while target := _next(tree, current, first.url, len(parts) + 2):
                 if target in seen:
                     break
                 if remaining <= 0 or len(parts) >= MAX_PAGES - 1:
@@ -481,33 +558,38 @@ class Fetcher:
     async def _read(
         self, url: str, response: httpx.Response, deadline: float, remaining: int
     ) -> FetchedPage:
+        if response.headers.get("x-amzn-waf-action"):  # sent with status 202
+            raise EngineError("blocked", "The site asks for a browser check before it answers.")
         header = response.headers.get("content-type", "")
         content_type = header.split(";")[0].strip().lower()
-        if content_type and not (
-            content_type.startswith("text/")
+        # PDFs come under many names, so any other type is judged by its first bytes.
+        readable = (
+            not content_type
+            or content_type.startswith("text/")
             or content_type in TEXT_TYPES
-            or content_type in (PDF, UNKNOWN)
+            or content_type == PDF
             or content_type.endswith(("+json", "+xml"))
-        ):
-            raise EngineError("unsupported", "This content type is not supported yet.")
+        )
         body = bytearray()
         truncated = False
         try:
             async with asyncio.timeout(max(0.1, deadline - time.monotonic())):
                 async for chunk in response.aiter_bytes():
                     body += chunk
+                    if not readable and len(body) >= 5 and not body.startswith(b"%PDF-"):
+                        break
                     if len(body) > remaining:
                         del body[remaining:]
                         truncated = True
                         break
-        except (TimeoutError, httpx.TimeoutException):
+        except (TimeoutError, httpx.HTTPError):
             if not body:
                 raise
             truncated = True  # return what arrived; the reply carries a "partial" warning
         raw = bytes(body)
         if raw.startswith(b"%PDF-"):
             content_type = PDF
-        elif content_type == UNKNOWN:
+        elif not readable:
             raise EngineError("unsupported", "This content type is not supported yet.")
         text = "" if content_type == PDF else decode(raw, header, truncated)
         if not content_type:
