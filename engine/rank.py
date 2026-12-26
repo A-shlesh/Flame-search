@@ -681,7 +681,15 @@ EVENTS = {  # how a page says it: the word that stands for all of them
     "launched": "launch launching",
     "dedicated": "dedication",
 }
-SAME = {word: main for main, words in EVENTS.items() for word in (main, *words.split())}
+ALIKE = {  # other words that a question and a page use for the same thing
+    "awarded": "award prize laureate",
+    "counsel": "lawyer attorney",
+    "poor": "indigent",
+    "provided": "supplied",
+}
+SAME = {
+    word: main for main, words in (EVENTS | ALIKE).items() for word in (main, *words.split())
+}
 
 
 def _words(text: str) -> set[str]:
@@ -741,12 +749,14 @@ ANSWERS = [  # what a question asks for, how a text that says it looks, and what
     (re.compile(r"\b(?:birth|born)\b", re.I),
      re.compile(rf"\bborn\b.{{0,80}}{YEARS}|\bbirth\b.{{0,40}}{YEARS}|\([^()]{{0,60}}{YEARS}\s?[-–—]", re.I | re.S), 0.4),
     (re.compile(r"\bv\.? .*\b(?:hold|holding|held)\b", re.I),
-     re.compile(r"\bwe (?:\w+ )?(?:hold|conclude|reaffirm)\b", re.I), 0.6),
+     re.compile(r"\bwe (?:\w+ )?(?:hold|conclude|reaffirm)\b", re.I), 0.9),
     (re.compile(r"\bv\.? .*\bopinion\b", re.I),
      re.compile(r"(?<!\bI )\b(?:cannot|must|may not|unless|entitled|no \w+ (?:can|may|shall))\b", re.I), 0.4),
+    (re.compile(r"\bversions?\b", re.I), re.compile(r"\b[A-Z]\w+ \d+\.\d+\b"), 0.2),
     (re.compile(r"\b(?:prices?|pricing|costs?|fees?|charges?|paid|plans?)\b", re.I),
      re.compile(r"[$€£¥]\s?\d"), 0.3),
 ]
+ARGUES = re.compile(r"\b(?:contends?|contended|argues?|argued|urges?|urged|submits?|asserts?|would have held)\b", re.I)
 NEAR = {  # an event and a year close to each other
     main: re.compile(rf"\b(?:{main}|{words.replace(' ', '|')})\b.{{0,60}}{YEARS}|{YEARS}.{{0,40}}\b{main}\b", re.I | re.S)
     for main, words in EVENTS.items()
@@ -756,6 +766,8 @@ NEAR = {  # an event and a year close to each other
 def answer_score(text: str, query: str) -> float:
     """More than 0 if a text gives the kind of thing asked for: a birth date, a ruling, a price."""
     score = max((worth for asks, gives, worth in ANSWERS if asks.search(query) and gives.search(text)), default=0)
+    if re.search(r"\bv\.? ", query) and ARGUES.search(text):
+        score -= 0.5  # one side's argument, not the ruling
     if re.search(r"\b(?:year|date|when)\b", query, re.I):
         asked = _words(query)
         if any(event in asked and near.search(text) for event, near in NEAR.items()):
@@ -765,11 +777,27 @@ def answer_score(text: str, query: str) -> float:
 
 FIGURES = re.compile(r"\b(?:pric(?:es?|ing)|costs?|fees?|plans?|billing|limits?|quotas?)\b", re.I)
 PRICE = re.compile(r"[$€£¥]\s?\d")
+CORE_TABLE = 2.5  # for the limits a program meets first: memory, processor and time
 MAIN_TABLE = 2.0  # for a table whose heading names nothing but the subject
 
 
+CORE = re.compile(
+    r"\bmemory\b|\bcpu\b|\btime-?out\b|\bduration\b|\bconcurren|\bmaximum time\b|\brequests?\b", re.I
+)
+UNIT_PRICE = re.compile(
+    r"[$€£¥]\s?\d[\d.,]*\s*(?:usd\s*)?(?:/|per|for every|a)\s|\b(?:per|/) ?\w[\w-]*\)?\n(?:.*\n){0,2}[$€£¥]\s?\d", re.I
+)
+
+
+def _core_limits(rows: Sequence[str]) -> int:
+    """How many limits of that kind a table names, each in its own row. 0 without memory or CPU."""
+    found = [CORE.search(row.split(" | ")[0]) for row in rows]
+    names = {name.group().lower() for name in found if name}
+    return len(names) if names & {"memory", "cpu"} else 0
+
+
 def figures_score(item: Slice, query: str, page_title: str) -> float:
-    """0 to MAIN_TABLE: whether a table gives the prices or limits a question or its page is about."""
+    """0 to CORE_TABLE: whether a table gives the prices or limits a question or its page is about."""
     if not FIGURES.search(f"{query} {page_title}"):
         return 0.0
     rows = [line for line in item.text.split("\n") if " | " in line][1:]
@@ -778,7 +806,9 @@ def figures_score(item: Slice, query: str, page_title: str) -> float:
     wanted = PRICE if re.search(r"\bpric|\bbilling|\bcosts?\b", page_title, re.I) else re.compile(r"\d")
     if 2 * sum(bool(wanted.search(row)) for row in rows) < len(rows):
         return 0.0
-    known = _name_words(f"{query} {page_title}")
+    if not re.search(r"\bpric", page_title, re.I) and _core_limits(rows) > 1:
+        return CORE_TABLE
+    known = _name_words(f"{query} {page_title} billing pricing prices plans costs metrics limits quotas")
     heading = _name_words(item.path[-1] if item.path else item.title)
     return MAIN_TABLE if heading <= known else 0.8
 
