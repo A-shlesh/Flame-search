@@ -22,7 +22,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
-from . import rank, safety, search
+from . import rank, rerank, safety, search
 from .config import Settings
 from .extract import count_tokens, extract
 from .fetch import PDF, Fetcher, account_applies
@@ -39,6 +39,7 @@ from .models import (
     Warning,
 )
 from .pdf import read_pdf
+from .sections import tidy
 
 log = logging.getLogger("engine")
 
@@ -50,6 +51,7 @@ MAX_RESULTS, MAX_WARNINGS = 10, 20
 # Pages with more slices than LIST_ALL get a short outline: best matches, then main sections.
 LIST_ALL, BEST, MAIN_SECTIONS = 40, 20, 25
 MINOR_PLACES = 2  # how far a minor slice drops in the ranking
+SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
 OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
@@ -227,6 +229,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        await asyncio.to_thread(rerank.model)  # so the first request doesn't wait for it
         yield
         await fetcher.aclose()
         await provider.aclose()
@@ -288,7 +291,7 @@ def create_app(
         hits = []
         if call.query.strip():
             hits = await search.search_for_role(
-                lookup, call.query, call.role, min(4.0, settings.time_budget_s / 2)
+                lookup, call.query, call.role, min(SEARCH_S, settings.time_budget_s / 3)
             )
 
         # Open the most promising hits, but keep them in the source's own order.
@@ -325,7 +328,8 @@ def create_app(
 
     async def inspect(call: InspectIn) -> bytes:
         doc, warnings = await load(call.url, call.login())
-        ranked = await asyncio.to_thread(rank.rank_slices, doc.slices, call.query)
+        doc = tidy(doc)
+        ranked = await asyncio.to_thread(rerank.order_slices, doc.slices, call.query)
         payload = {
             "outline": [
                 {
@@ -349,7 +353,9 @@ def create_app(
 
     async def open_(call: OpenIn) -> bytes:
         doc, page_warnings = await load(call.url, call.login(), slice_id=call.slice_id)
-        found = next((s for s in doc.slices if s.slice_id == call.slice_id), None)
+        # The joined sections /inspect lists come first, then the finer ones page watch reports.
+        slices = (*tidy(doc).slices, *doc.slices)
+        found = next((s for s in slices if s.slice_id == call.slice_id), None)
         warnings = _as_dicts(page_warnings)
         if found is None:
             seen = {w["code"] for w in warnings}

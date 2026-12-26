@@ -122,14 +122,19 @@ def table_score(item: Slice, query: str) -> float:
     return score
 
 
-def rank_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
-    """Best match first. Ties keep page order.
+def slice_scores(slices: Sequence[Slice], query: str) -> list[float]:
+    """Word match from 0 to 1, plus table_score.
 
     The top heading is left out: every slice shares it, so it would only favour short ones.
     """
     scores = bm25(query, ["\n".join((*s.path[1:], s.text)) for s in slices])
     best = max(scores, default=0)
-    scores = [score + best * table_score(s, query) for score, s in zip(scores, slices)]
+    return [score / best + table_score(s, query) if best else 0.0 for score, s in zip(scores, slices)]
+
+
+def rank_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """Best match first. Ties keep page order."""
+    scores = slice_scores(slices, query)
     order = sorted(range(len(slices)), key=lambda i: -scores[i])
     return [slices[i] for i in order]
 

@@ -19,6 +19,7 @@ Needs Python 3.12. The benchmark runner also needs Bash and Node.js 22 or newer.
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m playwright install --with-deps --only-shell chromium  # for JavaScript pages
+.venv/bin/python -m engine.rerank   # optional: 23 MB model that puts the best section first
 cp .env.example .env     # then add TAVILY_API_KEY
 ```
 
@@ -84,6 +85,11 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 - Text that might be clutter is kept with `slice.minor = True` and listed a little lower.
 - List items, table rows, code blocks and quotes stay whole. One over about 1,000 tokens can be cut
   between its paragraphs, and anything over 40,000 characters has to be.
+- The first section should hold the answer. A page under about 600 tokens is one section, tiny
+  neighbouring sections are joined, and loose words around the article ("Shop", "Sign in") only
+  stay in `doc.hidden_text`. Page watch and the proof checker still see the finer sections.
+- `/inspect` orders sections by word match, matching table rows and a small local model
+  (`rerank.py`), without the page's own name and citation. Titles, citations and link lists come last.
 - A table up to about 1,500 tokens stays whole. Without a caption it is named after the short title
   above it. Columns that only hold "$" or ")" are joined to their number.
 - A value is given only with its row and column name. A PDF table that can't be read reliably stays
