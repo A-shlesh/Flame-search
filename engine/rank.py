@@ -1,0 +1,109 @@
+"""Order search hits and slices by relevance (BM25).
+
+    results = rank_hits(hits, context)          # /find
+    slices = rank_slices(doc.slices, query)     # /inspect
+
+Hooks: trust_score, freshness_score and role_score are neutral until a teammate fills them in.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from .models import Hit, QueryContext, Slice
+
+K1, B = 1.2, 0.75
+STOPWORDS = frozenset(
+    "a an and are as at be by do does for from has have how i in is it of on or that the this to "
+    "was were what when where which who will with".split()
+)
+
+
+@dataclass(frozen=True)
+class RankedHit:
+    hit: Hit
+    trust: float
+    why: str
+
+
+# --- hooks ----------------------------------------------------------------------------
+
+
+def trust_score(hit: Hit, context: QueryContext) -> float:
+    """Hook: 0 to 1, returned to the agent as `trust`. 0.5 means "not assessed"."""
+    return 0.5
+
+
+def freshness_score(hit: Hit, context: QueryContext) -> float:
+    """Hook: added to the hit's score. Use context.max_age_days and hit.date."""
+    return 0.0
+
+
+def role_score(hit: Hit, context: QueryContext) -> float:
+    """Hook: added to the hit's score. Use context.role."""
+    return 0.0
+
+
+# --- BM25 -----------------------------------------------------------------------------
+
+
+def tokenize(text: str) -> list[str]:
+    words = re.findall(r"\w+", text.lower())
+    return [w[:-1] if len(w) > 3 and w.endswith("s") and w[-2] != "s" else w for w in words]
+
+
+def bm25(query: str, texts: Sequence[str]) -> list[float]:
+    words = set(tokenize(query))
+    terms = {w for w in words if w not in STOPWORDS} or words
+    counts = [Counter(tokenize(text)) for text in texts]
+    lengths = [sum(c.values()) for c in counts]
+    average = sum(lengths) / len(lengths) if lengths else 0
+    scores = [0.0] * len(texts)
+    for term in sorted(terms):
+        containing = sum(1 for c in counts if term in c)
+        if not containing:
+            continue
+        idf = math.log(1 + (len(texts) - containing + 0.5) / (containing + 0.5))
+        for i, count in enumerate(counts):
+            if tf := count[term]:
+                norm = K1 * (1 - B + B * lengths[i] / average)
+                scores[i] += idf * tf * (K1 + 1) / (tf + norm)
+    return scores
+
+
+def rank_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """Best match first. Ties keep page order.
+
+    The top heading is left out: every slice shares it, so it would only favour short ones.
+    """
+    scores = bm25(query, ["\n".join((*s.path[1:], s.text)) for s in slices])
+    order = sorted(range(len(slices)), key=lambda i: -scores[i])
+    return [slices[i] for i in order]
+
+
+def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
+    """Text match (0 to 1), plus up to 0.5 for the source's own order, plus the hook scores."""
+    relevance = bm25(context.query, [f"{h.title}\n{h.snippet}" for h in hits])
+    best = max(relevance, default=0) or 1
+    scores = [relevance[i] / best + 0.5 * (1 - i / len(hits)) for i in range(len(hits))]
+    ranked = []
+    for i, hit in enumerate(hits):
+        total = scores[i] + freshness_score(hit, context) + role_score(hit, context)
+        trust = min(max(trust_score(hit, context), 0.0), 1.0)
+        ranked.append((total, RankedHit(hit, trust, _why(hit, context.query))))
+    ranked.sort(key=lambda pair: -pair[0])
+    return [item for _, item in ranked]
+
+
+def _why(hit: Hit, query: str) -> str:
+    """The snippet sentence closest to the query, quoted as found."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", hit.snippet) if s.strip()]
+    if not sentences:
+        return "Matched by title."
+    scores = bm25(query, sentences)
+    best = sentences[max(range(len(sentences)), key=lambda i: scores[i])]
+    return " ".join(best.split())[:300]
