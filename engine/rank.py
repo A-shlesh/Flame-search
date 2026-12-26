@@ -1,14 +1,17 @@
 """Order search hits and slices by relevance (BM25).
 
     results = rank_hits(hits, context)               # /find, before opening the pages
-    results = await rank_candidates(found, context)  # /find, after opening them
+    results = await rank_candidates(found, context)  # /find, after opening them: a short list
     slices = rank_slices(doc.slices, query)          # /inspect
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -18,8 +21,11 @@ from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
-from .search import role_topics
-from .models import Candidate, Hit, QueryContext, Slice
+from .search import known_topics, role_topics
+from .sources import HOSTING, article_url, as_of, asked_release, is_encyclopedic, known_pages, names
+from .models import Candidate, Document, Hit, QueryContext, Slice
+
+log = logging.getLogger("engine")
 
 K1, B = 1.2, 0.75
 STOPWORDS = frozenset(
@@ -200,12 +206,13 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
         relevant = coverage >= len(terms) / 2
         topic = terms <= title_terms or (item.trust == 0.95 and relevant)
         exact = bool(topic and wanted and edition[:len(wanted)] == wanted)
+        exact = exact or bool(wanted and item.trust == 0.95 and _version_score(hit, query) >= 3)
         if year:
             named = YEAR.search(hit.title) or YEAR.search(path)
             exact = topic and (named[0] if named else (hit.date or "")[:4]) == year[0]
         stale = hit.url in outdated or bool(OLD.search(f"{hit.title} {urlsplit(hit.url).hostname} {path}"))
         if not (latest or docs or wanted) or year:
-            if _as_of(query):
+            if as_of(query):
                 return (1, freshness_score(hit, context), score)  # that year is a limit, not a topic
             if exact and not re.search(r"\b(?:v\.?|vs\.?|versus)\s", query, re.I):
                 score += 3
@@ -226,7 +233,7 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
                 manual, current, coverage, versioned if docs else named, edition, hit.url not in foreign, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
-    if previous and len(ordered) > 1:
+    if previous and len(ordered) > 1 and not as_of(query):
         ordered.insert(1, ordered.pop(_previous_index(ordered, context, docs, terms)))
     return ordered
 
@@ -267,7 +274,6 @@ def _translated(hit: Hit, body: str, query: str) -> bool:
 
 # --- what kind of answer is asked for ---
 
-AS_OF = re.compile(r"\bas of ([A-Z][a-z]+ \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})")
 CASE = re.compile(r"\b(?:v\.?|vs\.?|versus)\s", re.I)
 FILING = re.compile(r"\bannual report|\b10[- ]?k\b", re.I)
 TABLE = re.compile(
@@ -283,12 +289,6 @@ FACT = re.compile(
     r"|\bnamesake\b|\bdesigne[rd]\b|\bopen(?:ed|ing)\b|\bfounded\b|\byear\b", re.I
 )
 FULL_DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4})\b")
-
-
-def _as_of(query: str) -> str:
-    """The day a "newest as of" question is about, as YYYY-MM-DD, or ""."""
-    found = AS_OF.search(query) if LATEST.search(query) else None
-    return (_stamp(found[1]) or "") if found else ""
 
 
 def _stamp(text: str) -> str | None:
@@ -418,8 +418,11 @@ def _opinion_score(hit: Hit, body: str, query: str) -> float:
     return score - 3 * bool(STUDY.search(f"{hit.title} {urlsplit(hit.url).path}"))
 
 
-def _filing_score(hit: Hit, query: str) -> float:
-    """The annual report for the asked year, not a quarter or another year."""
+def _filing_score(hit: Hit, query: str, body: str = "") -> float:
+    """The annual report of the asked company for the asked year, not a quarter or another year."""
+    start = f"{hit.title} {unquote(hit.url)} {hit.snippet} {body[:4000]}".lower()
+    if not all(_holds(start, name) for name in _issuer(query)):
+        return -10
     label = f"{hit.title} {unquote(hit.url)}"
     if QUARTER.search(label) and not QUARTER.search(query):
         return -4
@@ -437,10 +440,70 @@ def _filing_score(hit: Hit, query: str) -> float:
     return score
 
 
+def _issuer(query: str) -> list[str]:
+    """The words of the company's name: what stands before the year or the kind of report."""
+    before = re.split(r"\bFY ?\d|\b(?:19|20)\d{2}\b|\b(?:annual|form|10-?k|fiscal)\b|['’]s\b", query, maxsplit=1, flags=re.I)[0]
+    legal = {"company", "corporation", "corp", "inc", "co", "plc", "ltd", "wholesale", "group", "holding", ""}
+    return [word for word in tokenize(before) if word not in STOPWORDS | legal] or [""]
+
+
+def _product_score(hit: Hit, context: QueryContext) -> float:
+    """For a job type we know: that very product's own manual or price page, not its blog or a sister product."""
+    asked = names(context.query)
+    if not asked or not known_topics(context.role):
+        return 0
+    parts = urlsplit(hit.url)
+    words = set(tokenize(" ".join(asked)))
+    topics = set(tokenize(" ".join(known_topics(context.role))))
+    named = words & set(tokenize(f"{hit.title} {parts.hostname} {parts.path}".replace("_", " ")))
+    score = 5 * len(named) / len(words) - 3
+    folders = parts.path.lower().split("/")[:-1]
+    score += 1.5 * (asked[0].split()[-1].lower() in folders)
+    manual = re.match(r"(?:docs|learn|developers?)\.", parts.hostname or "")
+    score += 3 * bool(manual and words & set(folders[:3]))
+    score += 1.5 * bool(topics & set(tokenize(parts.path.rstrip("/").rsplit("/", 1)[-1])))
+    title = set(tokenize(_subject_title(hit))) - STOPWORDS
+    score += 2 * bool(title & topics) - 0.1 * min(len(title - topics - words), 10)
+    if re.search(r"\bblogs?\b|\bnews\b|\bchangelog\b|\bpress\b", f"{parts.hostname} {parts.path}", re.I):
+        score -= 2
+    return score
+
+
+def _article_score(title: str, body: str, query: str, others: Sequence[str]) -> float:
+    """An encyclopedia article is better if it is about what the other results talk about."""
+    name = re.sub(r"\s+-\s+Wikipedia$|\s*\([^)]*\)$", "", title)
+    plain = re.sub(r"\W+", "", name).lower()
+    mentions = sum(plain in re.sub(r"\W+", "", text[:6000]).lower() for text in others)
+    asked = _name_words(name) <= _name_words(query)
+    score = (0.6 if asked else 0.8) * min(mentions, 5)
+    if re.search(r"\bbirth|\bborn\b", query, re.I):
+        score += 3 if LIFE.search(body[:1500]) else -3
+    if re.match(r"(?:List|Lists|Index|Outline) of |\d{4} in ", name) and not re.search(r"\blist\b", query, re.I):
+        score -= 2
+    if TABLE.search(query) and re.search(r"\w at the \w", name):
+        score -= 2  # one team's own page has no full table
+    return score
+
+
+LIFE = re.compile(r"\(?\bborn\b[^.;]{0,60}\d{4}|\([^()]{0,80}\d{4}\s?[–-]\s?[^()]{0,30}\d{4}\)", re.I)
+
+
+def _version_score(hit: Hit, query: str) -> float:
+    """Manuals keep each version in its own folder: the asked one, else the current one."""
+    asked = re.search(r"\b[A-Z][\w+#]*(?: [A-Z][\w+#]*)? v?(\d{1,2}(?:\.\d+)*)\b(?!\.x)", query)
+    folders = [part.lower() for part in urlsplit(hit.url).path.split("/")[:-1]]
+    number = next((part.lstrip("v") for part in folders if re.fullmatch(r"v?\d{1,3}(?:\.\d+)*", part)), "")
+    if asked and number:
+        return 3 if number == asked[1] else -4
+    if number or {"devel", "dev", "next", "nightly"} & set(folders):
+        return -2
+    return 0.5 * bool({"current", "stable", "latest"} & set(folders))
+
+
 def _topic_score(hit: Hit, query: str) -> float:
     """A page whose whole title is in the question is about that very topic."""
     title = _name_words(re.split(r"\s+[-—|–]\s+", hit.title)[0])
-    return 2 if len(title) > 1 and title <= _name_words(query) else 0
+    return 0.5 * min(len(title), 6) if len(title) > 1 and title <= _name_words(query) else 0
 
 
 def _table_year_score(hit: Hit, query: str) -> float:
@@ -451,6 +514,21 @@ def _table_year_score(hit: Hit, query: str) -> float:
 
 def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
     """The release that was newest on that day, or a list of releases that reaches it."""
+    if re.search(r"\bdraft\b", hit.url, re.I):
+        return -6
+    if re.search(r"/(?:issues?|changeset|commit|pull|src|tickets?|timeline)/", hit.url):
+        return -3
+    if release := asked_release(query):
+        host, last = urlsplit(hit.url).hostname or "", urlsplit(hit.url).path.rstrip("/").rsplit("/", 1)[-1]
+        if _is_release_page(hit, release.version):
+            if release.site:
+                own = 6 * f".{host}".endswith(f".{release.site}")
+            else:
+                own = 6 * (_evidence(hit, "", query)[0] == 0.95)
+            days = {_stamp(text) for text in FULL_DATE.findall(body[:3000])} | {hit.date}
+            return 5 + own + 2 * bool(days & {release.day}) + 3 * _names_version(last, release.version)
+        if _title_version(hit, False):
+            return -4
     if _preview(hit, query) or re.search(r"\bdraft\b", f"{hit.title} {hit.url}", re.I):
         return -6
     year_before = f"{int(limit[:4]) - 1}{limit[4:]}"
@@ -470,20 +548,41 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
     return 1.5 * bool(re.search(r"\breleases?\b", hit.title, re.I))
 
 
+def _names_version(text: str, version: str) -> bool:
+    """True if the text has that very version: not a patch or a preview of it."""
+    number = r"[._-]?".join(map(re.escape, version.split(".")))
+    return bool(re.search(
+        rf"(?<![\d.]){number}(?:[._-]?0)*(?![\d]|[._-]\d|[._-]?(?:rc|alpha|beta|preview|b\d|a\d))", text, re.I
+    ))
+
+
+def _is_release_page(hit: Hit, version: str) -> bool:
+    path = urlsplit(hit.url).path.rstrip("/")
+    return bool(
+        not _preview(hit, "") and re.search(r"\breleas|\bannounc|\bnotes\b", f"{hit.title} {path}", re.I)
+        and (_names_version(_subject_title(hit), version) or _names_version(path.rsplit("/", 1)[-1], version))
+    )
+
+
 def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[str, float]) -> float:
     """How likely this page is to hold the answer itself."""
     body = " ".join(s.text for s in slices)[:MAX_READ]
     score = 3 * _passage_score(slices, weights)
     if SOCIAL.search(urlsplit(hit.url).hostname or ""):
         score -= 8
+    score += _version_score(hit, query)
+    if UNOFFICIAL_COPY.search(urlsplit(hit.url).hostname or "") and not _is_foreign(query):
+        score -= 5  # a test or regional copy of the maker's site
+    if is_encyclopedic(query) and not ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
+        score -= 2.5 * bool(COPYIST.search(urlsplit(hit.url).hostname or ""))
     if re.search(r"[?&](?:q|query|search)=", hit.url):
         score -= 3  # a page of search results, not a source
     if CASE.search(query):
         return score + _opinion_score(hit, body, query)
-    if limit := _as_of(query):
+    if limit := as_of(query):
         return score + _release_score(hit, body, query, limit)
     if FILING.search(query):
-        score += _filing_score(hit, query)
+        score += _filing_score(hit, query, body)
     if TABLE.search(query):
         score += 4 * _row_score(slices, hit.title, query)
         if not FILING.search(query):
@@ -497,6 +596,12 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
         if birth:
             score += bool(re.search(r"\bborn\b[^.]{0,60}\d{4}|\(\d{4}\s?[–-]\s?\d{4}\)", body))
     return score
+
+
+def _is_that_page(body: str, query: str) -> bool:
+    """True if a page opened by its known address holds the text, and the case the query names."""
+    text = body[:MAX_READ].lower()
+    return len(body) > 800 and all(_holds(text, name) for name in _party_names(query.lower()))
 
 
 def _is_named_source(hit: Hit, trust: float, query: str) -> bool:
@@ -771,6 +876,10 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     scores = [relevance[i] / best + 0.5 * (1 - i / len(hits)) for i in range(len(hits))]
     weights = _weights(context.query, [f"{h.title}\n{h.snippet}".lower() for h in hits])
     copies = _copies([(h, h.snippet) for h in hits])
+    known = {hit.url for hit in known_pages(context.query)}
+    if release := asked_release(context.query):
+        known |= set(release.pages)
+    others = [f"{h.title} {h.snippet}" for h in hits if not ENCYCLOPEDIA.search(urlsplit(h.url).hostname or "")]
     ranked, foreign = [], set()
     for i, hit in enumerate(hits):
         hit = _dated(hit)
@@ -782,24 +891,68 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
             total -= 3
         trust = min(max(trust_score(hit, context), 0.0), 1.0)
         total += _priority(hit, context, trust) + _fact_score(hit, context.query)
+        total += _product_score(hit, context)
+        total += {0.8: 6, 0.95: 10 * (hit.url in known)}.get(trust, 0)  # always worth opening
+        if trust == 0.8:
+            total += _article_score(hit.title, hit.snippet, context.query, others)
         why = _why(hit, context.query)
         if context.max_age_days or LATEST.search(context.query) or DOCS.search(context.query):
             why += _age_note(hit, context)
         ranked.append((total, RankedHit(hit, trust, why)))
-    return _order(ranked, context, set(), foreign)
+    ordered = _order(ranked, context, set(), foreign)
+    # The same page in another language, format or edition comes last, so that it isn't opened too.
+    best: dict[str, RankedHit] = {}
+    for item in ordered:
+        address = _edition_free(item.hit.url)
+        if address not in best or best[address].hit.url not in known and (
+            _variant(item.hit, foreign) < _variant(best[address].hit, foreign)
+        ):
+            best[address] = item
+    firsts = {id(item) for item in best.values()}
+    unique = [item for item in ordered if id(item) in firsts]
+    # Many requests at once make a site refuse us, so only some of its pages come first.
+    hosts: Counter[str] = Counter()
+    early = set()
+    for item in unique:
+        host = urlsplit(item.hit.url).hostname or ""
+        hosts[host] += 1
+        if hosts[host] <= PER_HOST:
+            early.add(id(item))
+    return sorted(ordered, key=lambda item: (id(item) not in early, id(item) not in firsts))
 
 
-async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
-    """Rank opened sources using availability, evidence, relevance and role."""
+PER_HOST = 5
+
+
+def _variant(hit: Hit, foreign: set[str]) -> tuple[bool, bool, bool]:
+    """Orders variants of one page: the query's language, a web page and an international address first."""
+    parts = urlsplit(hit.url)
+    country = bool(re.search(r"\.(?!io$|ai$|co$|uk$)[a-z]{2}$", parts.hostname or ""))
+    folders = parts.path.lower().split("/")[1:-1]
+    language = any(re.split("[-_]", part)[0] in LANGUAGES and len(part) in (2, 5) or part == "zh-hans" for part in folders)
+    return hit.url in foreign or language, parts.path.endswith((".md", ".txt")), country
+
+
+def order_candidates(
+    found: list[Candidate], context: QueryContext, readings: Sequence[float] = ()
+) -> list[RankedHit]:
+    """All opened sources by availability, evidence, relevance and role.
+
+    `readings` says from 0 to 1 how well a model found each page to answer the question.
+    """
     bodies = [" ".join(s.text for s in c.doc.slices)[:32000] if c.doc else "" for c in found]
     texts = [f"{c.hit.title} {c.hit.snippet} {body}" for c, body in zip(found, bodies)]
     matches = bm25(context.query, texts)
     best = max(matches, default=0) or 1
     weights = _weights(context.query, [text.lower() for text in texts])
-    copies = _copies([(c.hit, body) for c, body in zip(found, bodies)])
+    # Of two addresses that show one page, the one that sent us on to the other is the copy.
+    direct = sorted(zip(found, bodies), key=lambda pair: bool(pair[0].doc) and not _same_path(pair[0].hit.url, pair[0].doc.url))
+    copies = _copies([(c.hit, body) for c, body in direct])
+    known = {hit.url for hit in known_pages(context.query)}
+    others = [text for c, text in zip(found, texts) if not ENCYCLOPEDIA.search(urlsplit(c.hit.url).hostname or "")]
     ranked = []
     outdated, foreign, unread = set(), set(), set()
-    for c, body, text, match in zip(found, bodies, texts, matches):
+    for c, body, text, match, reading in zip(found, bodies, texts, matches, readings or [0.0] * len(found)):
         warnings = {w.code for w in c.warnings}
         status = c.doc.status if c.doc else None
         fatal = {"blocked", "not_found", "login_required"} & (warnings | {c.problem})
@@ -817,21 +970,17 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
         terms = topics.intersection(tokenize(text))
         why = reason
         if c.problem == "timeout":
-            why += " Slow to open. Ranked using the search result."
+            why = "Slow to open: ranked by the search result only."
         if terms:
-            if terms & {"pricing", "billing", "fee", "cost"}:
-                why += " Helps compare prices and billing terms."
-            elif terms & {"api", "limit", "implementation", "integration"}:
-                why += " Provides implementation details or service limits."
-            elif terms & {"security", "isolation", "permission", "patching", "vulnerability"}:
-                why += " Describes security controls or access requirements."
-            else:
-                source = Hit(c.hit.url, c.hit.title, c.hit.snippet + "\n" + body)
-                why += " " + _why(source, " ".join(sorted(terms)))
-        elif context.role and c.hit.title:
-            why += " " + c.hit.title
+            why = _role_reason(terms) or _why(Hit("", "", f"{c.hit.snippet}\n{body}"), " ".join(sorted(terms)))
         score = match / best + trust + _priority(c.hit, context, trust)
-        score += {0.9: 1.5, 0.3: -1.5}.get(trust, 0)  # first-hand tests, paid lists
+        score += {0.9: 1.5, 0.8: 2.5, 0.3: -1.5}.get(trust, 0)  # first-hand tests, reference works, paid lists
+        score += 6 * reading + _product_score(c.hit, context)
+        score -= bool(re.search(r"\.(?:md|md\.txt)$", urlsplit(hit.url).path))  # the page itself reads better
+        if trust == 0.8:  # the subject that the other results are about
+            score += _article_score(hit.title, body, context.query, others)
+        if hit.url in known:
+            score += 8 if c.problem == "timeout" or _is_that_page(body, context.query) else -12
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         if not c.doc:
             unread.add(hit.url)
@@ -845,7 +994,7 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
             foreign.add(hit.url)
             score -= 3
         note = _age_note(hit, context)
-        ranked.append((score, RankedHit(hit, trust, why[:300 - len(note)] + note)))
+        ranked.append((score, RankedHit(_titled(hit, c), trust, _short(why, WHY - len(note)) + note)))
     return _order(ranked, context, outdated, foreign, unread)
 
 
@@ -864,6 +1013,19 @@ def _is_publisher(brand: str, query: str) -> bool:
     names |= {a + b for a, b in zip(words, words[1:]) if a not in STOPWORDS and len(a + b) > 5}
     core = re.sub(r"-?(?:lang|project|docs|software|foundation|db)$", "", brand)
     return bool({brand, core} & names)
+
+
+UNOFFICIAL_COPY = re.compile(r"(?:^|[.-])(?:sandbox|staging|stage|preview)[.-]|\.cn$", re.I)
+ENCYCLOPEDIA = re.compile(r"(?:^|\.)(?:en\.wikipedia\.org|britannica\.com)$")
+COPYIST = re.compile(  # sites that repeat reference works, or answer homework and quizzes
+    r"(?:wiki|pedia|baike)(?!.*\.gov$)|trivia|quiz|homework|answers?\b|stud(?:y|ies)|essay|tutor|facts?\b"
+    r"|travel|tours?\b|tourist|biograph", re.I
+)
+
+
+def _short_names(query: str) -> set[str]:
+    """Company names in capitals, such as "AWS", which are often a part of the address."""
+    return {word.lower() for word in re.findall(r"\b[A-Z]{3,}\b", query)} - {"API", "LTS", "RFC", "PEP", "HTTP", "TLS", "SQL"}
 
 
 TOP_LIST = re.compile(r"\btop\s+10\b|affiliate (?:link|commission)", re.I)
@@ -892,21 +1054,28 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     host = (urlsplit(hit.url).hostname or "").lower()
     labels = host.split(".")
     brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
-    if set(labels[:-2]) & {"community", "forum", "forums", "discuss"}:
-        return 0.55, "Community discussion hosted on the publisher’s domain."
-    if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query):
-        return 0.95, "Published by a government or the organization named in the search."
+    if set(labels[:-2]) & {"community", "forum", "forums", "discuss", "builder", "groups", "lists", "ml"}:
+        return 0.55, "Community discussion on the publisher’s site."
+    if hit.url in {known.url for known in known_pages(query)}:
+        return 0.95, "The original text, at its public address."
+    if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query) or _short_names(query) & set(labels[:-1]):
+        return 0.95, "Official: from a government or the publisher named in the search."
+    capitals = {word.lower() for name in names(query) for word in name.split()}
+    if len(labels) == 3 and labels[0] in capitals and labels[1] not in HOSTING:
+        return 0.95, "The product's own site."
+    if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
+        return 0.8, "Encyclopedia article."
     listed = bool(LISTING.search(hit.title))
     paid = bool(COMMISSION.search(f"{hit.title} {hit.snippet} {body}"))
     if TOP_LIST.search(hit.title) or (paid and (listed or re.search(r"\bguide\b", hit.title, re.I))):
-        return 0.3, "A ranked list or buying guide, or a page paid by commission."
+        return 0.3, "A ranked list, or a page paid by commission."
     text = f"{hit.title}\n{body}"
     if not listed and not paid and MEASURED.search(text):
         if _measured(text):
-            return 0.9, "Reports first-hand measurements with units and how they were made."
+            return 0.9, "First-hand test: measured values and how they were made."
         if VALUE.search(body):
-            return 0.6, "Mentions its own measurement, but not how it was made."
-    return 0.5, "Source authority is unconfirmed."
+            return 0.6, "Mentions its own measurement, but not the method."
+    return 0.5, "Source not confirmed."
 
 
 def _priority(hit: Hit, context: QueryContext, trust: float) -> float:
@@ -959,4 +1128,167 @@ def _why(hit: Hit, query: str) -> str:
         return "Matched by title."
     scores = bm25(query, sentences)
     best = sentences[max(range(len(sentences)), key=lambda i: scores[i])]
-    return " ".join(best.split())[:300]
+    return _short(" ".join(best.split()), WHY)
+
+
+WHY = 80  # letters of `why` in a reply
+
+
+def _short(text: str, size: int) -> str:
+    """The text itself, or its first whole words."""
+    return text if len(text) <= size else text[: size - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _titled(hit: Hit, candidate: Candidate) -> Hit:
+    """A page we found by its address gets the title it has."""
+    title = candidate.doc.title if candidate.doc else ""
+    return replace(hit, title=title) if title.startswith(hit.title) else hit
+
+
+def _role_reason(terms: set[str]) -> str:
+    for words, reason in (
+        ({"pricing", "billing", "fee", "cost"}, "Covers prices and billing terms."),
+        ({"api", "limit", "quota", "implementation", "integration"}, "Covers limits and implementation details."),
+        ({"security", "isolation", "permission", "patching", "vulnerability"}, "Covers security and access controls."),
+    ):
+        if terms & words:
+            return reason
+    return ""
+
+
+# --- a short list ---
+
+MOST = 3  # results in a reply, when no first result stands out
+
+
+async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
+    """The few pages worth reading, best first."""
+    try:
+        readings = await asyncio.to_thread(_readings, found, context)
+    except Exception as exc:  # the order without the model still stands
+        log.error("Reading results failed: %s", type(exc).__name__)
+        readings = []
+    return _shortlist(order_candidates(found, context, readings), found, context)
+
+
+def _readings(found: list[Candidate], context: QueryContext) -> list[float]:
+    """0 to 1 for each page: how well its start or its best passage answers the question, or all 0.
+
+    Only for questions in plain words, where the right page may not repeat them.
+    """
+    from . import rerank  # it builds on this module
+
+    plain = is_encyclopedic(context.query) or (context.role and not known_topics(context.role))
+    reader = rerank.model() if plain else None
+    nothing = [0.0] * len(found)
+    if not reader:
+        return nothing
+    query = f"{context.query} for a {context.role}" if context.role else context.query
+    passages = []  # (how early to read it, page, text)
+    weights = _weights(query, [" ".join(s.text for s in c.doc.slices)[:32000].lower() if c.doc else "" for c in found])
+    for i, c in enumerate(found):
+        slices = [s for s in c.doc.slices if s.text.strip()] if c.doc else []
+        if not slices:
+            continue
+        article = bool(ENCYCLOPEDIA.search(urlsplit(c.hit.url).hostname or ""))
+        best = max(slices[:200], key=lambda s: _passage_score([s], weights))
+        passages.append((not article, i, best))
+        if article and best is not slices[0]:
+            passages.append((False, i, slices[0]))  # its first lines say what it is about
+    passages.sort(key=lambda item: item[0])
+    texts = [
+        item.text if len(item.text) < SHORT else f"{found[i].hit.title}\n{rerank.passages(item, query)[0]}"
+        for _, i, item in passages
+    ]
+    scores = reader.score(query, texts, time.monotonic() + READ_S)
+    for (_, i, _), score in zip(passages, scores):
+        nothing[i] = max(nothing[i], 1 / (1 + math.exp(-score / 3)))
+    return nothing
+
+
+READ_S = 1.5
+SHORT = 1500  # letters of a text the model can take in from its start
+
+
+def _edition_free(url: str) -> str:
+    """The address without its host's "www", language and version folders, to spot the same page twice."""
+    parts = urlsplit(url)
+    *folders, name = [part for part in unquote(parts.path).lower().split("/") if part] or [""]
+    kept = [
+        part for part in folders
+        if not re.fullmatch(r"v?\d+(?:\.\d+)*|current|devel|dev|latest|stable|[a-z]{2}(?:[-_][a-z]{2,4})?", part)
+    ]
+    name = re.sub(r"(?:index)?\.(?:html?|md|txt|php)$|^index\b.*", "", name)
+    host = re.sub(r"^www\d*\.|(?:\.com?|\.org)?\.[a-z]+$", "", parts.hostname or "")
+    return "/".join(filter(None, (host, *kept, name))) + (f"?{parts.query}" if parts.query else "")
+
+
+def _shingles(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", text[:20000].lower())
+    return set(zip(words, words[1:], words[2:], words[3:]))
+
+
+def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryContext) -> list[RankedHit]:
+    """Drop what adds nothing: unread pages, translations, other editions and copies of a better page."""
+    query = context.query
+    pages = {c.hit.url: c for c in found}
+    known = {hit.url for hit in known_pages(query)}
+    read = [r for r in ordered if r.trust > 0.2 and pages[r.hit.url].doc]
+    if not read:
+        return ordered  # nothing could be checked, so leave the choice to the reader
+
+    first = ordered[0]
+    kept: list[RankedHit] = []
+    seen: list[tuple[str, str, set]] = []
+    for item in ordered:
+        c = pages[item.hit.url]
+        body = " ".join(s.text for s in c.doc.slices) if c.doc else ""
+        if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
+            continue  # a manual of another version
+        if item is not first and (item.trust <= 0.2 or not c.doc or _translated(item.hit, body, query)):
+            continue
+        address, words = _edition_free(item.hit.url), _shingles(body)
+        copy = any(
+            address == other or (c.doc and c.doc.url == final)
+            or (len(words) > 50 and len(words & others) > 0.6 * min(len(words), len(others)))
+            for other, final, others in seen
+        )
+        if not copy:
+            kept.append(item)
+        seen.append((address, c.doc.url if c.doc else "", words))
+    kept = kept[: _enough(kept, pages, known, context)]
+    return [_at_home(item, pages[item.hit.url].doc) for item in kept]
+
+
+def _same_path(one: str, other: str) -> bool:
+    return urlsplit(one).path.rstrip("/") == urlsplit(other).path.rstrip("/")
+
+
+def _at_home(item: RankedHit, doc: Document | None) -> RankedHit:
+    """The address the page really has, if we were only sent on to another host."""
+    article = re.fullmatch(r"(.+) - Wikipedia", doc.title) if doc else None
+    if article and ENCYCLOPEDIA.search(urlsplit(doc.url).hostname or ""):
+        return replace(item, hit=replace(item.hit, url=article_url(article[1]), title=article[1]))
+    if not doc or not _same_path(item.hit.url, doc.url):
+        return item
+    return replace(item, hit=replace(item.hit, url=doc.url))
+
+
+def _enough(kept: list[RankedHit], pages: dict[str, Candidate], known: set[str], context: QueryContext) -> int:
+    """How many results to give: few when the first one is clearly the source asked for."""
+    query = context.query
+    first = kept[0]
+    if not pages[first.hit.url].doc:
+        return 2
+    if first.hit.url in known:
+        return sum(r.hit.url in known for r in kept[:MOST])
+    if first.trust == 0.9:  # a real test: lists paid by commission add nothing to it
+        return 1 + sum(r.trust == 0.9 for r in kept[1:MOST])
+    release = asked_release(query)
+    if release and _is_release_page(first.hit, release.version):
+        return 1 if first.hit.date == release.day else 2  # the second may give the day
+    if FILING.search(query) and _is_named_source(first.hit, first.trust, query):
+        return 1
+    if first.trust == 0.95 or CASE.search(query):
+        return 2
+    return 3 if first.trust == 0.8 else MOST

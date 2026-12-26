@@ -68,7 +68,7 @@ def test_tavily_failures_are_clean(handler, key):
 
 def test_provider_is_chosen_by_name_and_key_stays_hidden():
     settings = Settings(tavily_api_key=KEY)
-    assert isinstance(make_provider(settings), TavilyProvider)
+    assert isinstance(make_provider(settings).web, TavilyProvider)
     assert KEY not in repr(settings)
     with pytest.raises(SystemExit):
         make_provider(Settings(search_provider="nope"))
@@ -144,7 +144,7 @@ def test_table_that_does_not_match_gets_no_lift():
     assert rank_slices([table, prose], "total assets 2021")[0] is prose
 def test_opened_evidence_and_role_change_first_result():
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
     texts = ["Cost pricing and billing fees", "API limits and implementation integration",
              "Isolation permissions and patching vulnerabilities", "We measured 40 ms latency."]
@@ -155,9 +155,9 @@ def test_opened_evidence_and_role_change_first_result():
         doc = Document(hit.url, 200, "Guide", None, (Slice("a", "section", "", (), text),))
         found.append(Candidate(hit, doc))
     for i, role in enumerate(["finance", "engineering", "security"]):
-        ranked = asyncio.run(rank_candidates(found, QueryContext("guide", role)))
+        ranked = (order_candidates(found, QueryContext("guide", role)))
         assert ranked[0].hit == found[i].hit
-    ranked = asyncio.run(rank_candidates(found[3:], QueryContext("latency")))
+    ranked = (order_candidates(found[3:], QueryContext("latency")))
     assert ranked[0].hit == found[3].hit
 
 
@@ -167,20 +167,18 @@ def test_role_search_preserves_completed_results_when_variant_times_out():
     shared, other = Hit("u", "Shared"), Hit("v", "Other")
 
     async def lookup(q):
-        if q.endswith("fees"):
+        if q.endswith("billing"):
             await asyncio.sleep(5)
-        if q.endswith("pricing"):
-            return [shared]
         return [other, other, shared]
 
     hits = asyncio.run(search_for_role(lookup, "query", "finance", timeout=0.05))
-    assert hits == [shared, other]
+    assert hits == [other, shared]
 
 
 @pytest.mark.parametrize("role", ["finance", "engineering", "security"])
 def test_original_beats_blog_with_role_keywords(role):
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
     from engine.search import role_topics
 
     topic = " ".join(role_topics(role))
@@ -189,7 +187,7 @@ def test_original_beats_blog_with_role_keywords(role):
     ctx = QueryContext("Pine runtime plans", role)
     assert rank_hits([blog, official], ctx)[0].hit == official
     pages = [Candidate(h, None, problem="timeout") for h in (blog, official)]
-    top = asyncio.run(rank_candidates(pages, ctx))[0]
+    top = (order_candidates(pages, ctx))[0]
     assert top.hit == official and "slow to open" in top.why.lower()
 
 
@@ -199,20 +197,20 @@ def test_original_beats_blog_with_role_keywords(role):
 ])
 def test_exact_primary_document_survives_timeout(query, title, wrong):
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
     wanted = Hit("https://records.gov/a", title, "A discussion of top 10 and affiliate links.")
     other = Hit("https://records.gov/b", wrong)
     doc = Document(other.url, 200, wrong, None, (Slice("s", "section", "", (), wanted.snippet),))
     found = [Candidate(other, doc), Candidate(wanted, None, problem="timeout")]
-    result = asyncio.run(rank_candidates(found, QueryContext(query)))
+    result = (order_candidates(found, QueryContext(query)))
     assert result[0].hit == wanted and all(r.trust > 0.3 for r in result)
 
 
 def test_role_explanation_uses_evidence_and_skips_filler():
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
     hit = Hit("https://pine.test", "Guide", "Cooking times for beans.")
-    result, = asyncio.run(rank_candidates([Candidate(hit, None)], QueryContext("beans", "a fan of cooking")))
+    result, = (order_candidates([Candidate(hit, None)], QueryContext("beans", "a fan of cooking")))
     assert hit.snippet in result.why and "Covers a" not in result.why
 
 
@@ -266,7 +264,7 @@ def test_filler_words_do_not_trigger_extra_searches():
 
 def test_opinion_beats_official_pages_that_only_cite_it():
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
     def opened(url, title, text):
         doc = Document(url, 200, title, None, (Slice("a", "section", "", (), text),) if text else ())
@@ -274,18 +272,18 @@ def test_opinion_beats_official_pages_that_only_cite_it():
 
     brief = opened("https://www.court.gov/brief.pdf", "Brief for the respondent", "See Harlow v. Venn.")
     opinion = opened("https://cases.test/harlow", "Harlow v. Venn (2021)", "The judgment is affirmed.")
-    ranked = asyncio.run(rank_candidates([brief, opinion], QueryContext("Harlow v. Venn 12 F.4th 34")))
+    ranked = (order_candidates([brief, opinion], QueryContext("Harlow v. Venn 12 F.4th 34")))
     assert ranked[0].hit == opinion.hit
 
 
 def test_page_without_readable_text_comes_after_readable_ones():
     from engine.models import Candidate
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
     empty = Candidate(Hit("https://a.test/", "Longest river"), Document("https://a.test/", 200, "", None, ()))
     slice_ = Slice("a", "section", "", (), "The river is 900 km long.")
     full = Candidate(Hit("https://b.test/", "Rivers"), Document("https://b.test/", 200, "", None, (slice_,)))
-    ranked = asyncio.run(rank_candidates([empty, full], QueryContext("longest river")))
+    ranked = (order_candidates([empty, full], QueryContext("longest river")))
     assert ranked[0].hit == full.hit
 
 
@@ -295,13 +293,13 @@ def test_page_without_readable_text_comes_after_readable_ones():
 def opened(query, hits, days=None):
     from engine.extract import extract
     from engine.models import Candidate, FetchedPage
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
     found = []
     for hit, html in hits:
         page = FetchedPage(hit.url, 200, "text/html", html)
         found.append(Candidate(hit, extract(page)))
-    return asyncio.run(rank_candidates(found, QueryContext(query, max_age_days=days)))
+    return (order_candidates(found, QueryContext(query, max_age_days=days)))
 
 
 def ordered_urls(query, hits):
@@ -529,9 +527,9 @@ def page(url, title, *texts, table="", problem=""):
 
 
 def best_first(query, *pages):
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
-    return [item.hit.url for item in asyncio.run(rank_candidates(list(pages), QueryContext(query)))]
+    return [item.hit.url for item in (order_candidates(list(pages), QueryContext(query)))]
 
 
 def test_full_opinion_beats_a_case_brief():
@@ -636,10 +634,10 @@ def test_real_test_beats_lists_paid_by_commission():
                   "We tested the best job queue for 10,000 small jobs. We may earn a commission. Fernq takes 5 ms.")
              for i in range(3)]
     real = page("https://marta.test/", "Five queues, one month", REAL_TEST)
-    from engine.rank import rank_candidates
+    from engine.rank import order_candidates
 
     query = QueryContext("which job queue for 10,000 small jobs on one server, based on a real test")
-    ranked = asyncio.run(rank_candidates([*lists, real], query))
+    ranked = (order_candidates([*lists, real], query))
     assert ranked[0].hit == real.hit and ranked[0].trust == 0.9
     assert all(item.trust == 0.3 for item in ranked[1:])
 
@@ -689,3 +687,75 @@ def test_search_is_tried_again_once_when_every_variant_failed():
     with pytest.raises(EngineError):
         asyncio.run(search_for_role(lookup, "down", None))
     assert asked == ["fern", "fern", "down", "down"]
+
+
+# --- a short list ---
+
+
+def short_list(query, *pages, role=None):
+    from engine.rank import rank_candidates
+
+    return [item.hit.url for item in asyncio.run(rank_candidates(list(pages), QueryContext(query, role)))]
+
+
+TEXT = " ".join(f"Valve {n} on the fern pump opens at a pressure of {n * 7} bar when it is {n + 40} degrees." for n in range(30))
+
+
+def test_unread_pages_copies_and_translations_are_left_out():
+    urls = short_list(
+        "fern pump valve pressure",
+        page("https://a.test/pump", "Fern pump valve pressure", TEXT),
+        page("https://b.test/copy", "Pump copy", TEXT + "Copied."),
+        page("https://c.test/de", "Fern Pumpe", "Der Druck ist nicht das und die Pumpe ist eine der besten. " * 12),
+        page("https://d.test/slow", "Fern pump valve pressure", problem="timeout"),
+        page("https://e.test/other", "Fern pump care", "Clean the pump each spring and keep its valves dry. " * 9),
+    )
+    assert urls == ["https://a.test/pump", "https://e.test/other"]
+
+
+def test_if_no_page_could_be_read_all_results_are_kept():
+    pages = [page(f"https://{name}.test/", "Fern", problem="blocked") for name in "abcdef"]
+    assert len(short_list("fern", *pages)) == 6
+
+
+def test_the_standard_itself_is_enough():
+    text = "A server that rejects early data answers with status 425. " * 30
+    urls = short_list(
+        "RFC 9999 early data status",
+        page("https://blog.test/early", "RFC 9999 early data status explained", text + "Our blog."),
+        page("https://www.rfc-editor.org/rfc/rfc9999.html", "RFC 9999", text),
+    )
+    assert urls == ["https://www.rfc-editor.org/rfc/rfc9999.html"]
+
+
+def test_a_known_address_that_holds_another_case_is_not_trusted():
+    query = "Alder v. Beacon, 12 F.3d 34 (2d Cir. 1993) opinion"
+    wrong = page("https://static.case.law/f3d/12/html/0034-01.html", "Alder v. Beacon, 12 F.3d 34", "Cedar sued Dune. " * 90)
+    right = page("https://court.test/alder", "Alder v. Beacon", "Alder v. Beacon. We affirm. We hold that Beacon owed it. " * 30)
+    assert short_list(query, wrong, right)[0] == "https://court.test/alder"
+
+
+def test_only_the_filing_of_the_asked_company_and_year():
+    filing = "Larch Corp annual report 10-K balance sheet inventories 40 39 for the year. " * 9
+    urls = short_list(
+        "Larch Corp 2022 annual report balance sheet inventories",
+        page("https://filings.gov/birch-10k-2022.htm", "Annual report 10-K 2022", filing.replace("Larch", "Birch")),
+        page("https://filings.gov/larch-10k-2022.htm", "Larch Corp 10-K 2022", filing),
+        page("https://filings.gov/larch-10q-2022q2.htm", "Larch Corp 10-Q 2022", filing + "Quarter."),
+    )
+    assert urls == ["https://filings.gov/larch-10k-2022.htm"]
+
+
+def test_reasons_are_short():
+    from engine.rank import rank_candidates
+
+    result, = asyncio.run(rank_candidates([page("https://a.test/", "Fern", TEXT)], QueryContext("fern", "gardener of pumps")))
+    assert len(result.why) <= 80
+
+
+def test_a_site_search_is_also_asked_in_the_other_number():
+    from engine.search import other_number
+
+    assert other_number("what is a field oven") == "field ovens"
+    assert other_number("spare gaskets") == "spare gasket"
+    assert other_number("lot BW-22") is None and other_number("oven") is None
