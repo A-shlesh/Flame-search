@@ -98,17 +98,17 @@ inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 
 | Order | Model | Why |
 | --- | --- | --- |
-| 1 | Gemini `gemini-helium` | The strongest Gemini model with a free tier |
-| 2 | Gemini `gemini-4-hydrogen` | Also strong and free. Used if the first fails or runs out |
-| 3 | Gemini `gemini-3.8-flash` | Previous generation, free tier |
-| 4 | Gemini `gemini-3.6-flash` | Previous generation, free tier. Last resort |
+| 1 | Gemini `gemini-3.5-flash-lite` | Answered in 1.3 to 1.8 seconds in our test |
+| 2 | Gemini `gemini-3.1-flash-lite` | Answered in 1.3 to 2.5 seconds |
+| 3 | Gemini `gemini-helium` | Stronger, but gave no answer within 12 seconds on 26 December |
+| 4 | Gemini `gemini-4-hydrogen` | Same as above. Time both again before the first practice run |
 | 5 | No AI | Normal rules. The engine must still be good here, also if Google is down |
 
 - Everyone uses the same `.env`, which holds one Gemini key per person (`GEMINI_API_KEY_1` to `_4`).
   Set `GEMINI_KEY_NUMBER` to your owner number, so each laptop uses its own key. Without a key,
   `ask_json` returns None and the normal rules are used.
-- The same key works for all four models. The list comes from `GEMINI_MODELS` in `.env`. Use a low thinking level,
-  because these models are stronger but can be slower.
+- The same key works for all four models. The list comes from `GEMINI_MODELS` in `.env`. Use a low thinking level
+  to keep answers fast.
 - Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
 - After an error or a 429, skip that model for a minute and use the next one.
 - Gemini limits differ per project, so check yours in AI Studio. Google may use free-tier input to
