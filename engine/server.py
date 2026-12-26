@@ -210,6 +210,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await asyncio.to_thread(rerank.model)  # so the first request doesn't wait for it
+        if hasattr(provider, "warm"):  # load public lists before the first question
+            provider.warm()
         yield
         await fetcher.aclose()
         await provider.aclose()
