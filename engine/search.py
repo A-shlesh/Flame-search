@@ -187,3 +187,39 @@ def _clean(hits: list[Hit], base_url: str) -> list[Hit]:
         if len(found) >= MAX_HITS:
             break
     return list(found.values())
+
+
+# --- role searches ---
+
+ROLE_TOPICS = (
+    ({"finance", "financial", "accountant", "procurement"}, ("cost pricing", "billing fees")),
+    ({"engineer", "engineering", "developer"}, ("API limits", "implementation integration")),
+    ({"security", "auditor", "cybersecurity"}, ("isolation permissions", "patching vulnerabilities")),
+)
+
+
+def role_topics(role: str | None) -> tuple[str, ...]:
+    words = set(re.findall(r"\w+", (role or "").lower()))
+    for names, topics in ROLE_TOPICS:
+        if words & names:
+            return topics
+    return (role.strip(),) if role and role.strip() else ()
+
+
+async def search_for_role(lookup, query: str, role: str | None) -> list[Hit]:
+    """Run each variant through the caller's selected source and fuse its positions."""
+    import asyncio
+
+    queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
+    lists = await asyncio.gather(*(lookup(q) for q in queries), return_exceptions=True)
+    hits = {}
+    scores = {}
+    for result in lists:
+        if isinstance(result, Exception):
+            continue
+        for position, hit in enumerate(result, 1):
+            hits.setdefault(hit.url, hit)
+            scores[hit.url] = scores.get(hit.url, 0) + 1 / (60 + position)
+    if not hits and isinstance(lists[0], Exception):
+        raise lists[0]
+    return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

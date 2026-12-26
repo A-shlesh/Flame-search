@@ -15,6 +15,9 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from urllib.parse import urlsplit
+
+from .search import role_topics
 from .models import Candidate, Hit, QueryContext, Slice
 
 K1, B = 1.2, 0.75
@@ -46,7 +49,8 @@ def freshness_score(hit: Hit, context: QueryContext) -> float:
 
 def role_score(hit: Hit, context: QueryContext) -> float:
     """Hook: added to the hit's score. Use context.role."""
-    return 0.0
+    topics = set(tokenize(" ".join(role_topics(context.role))))
+    return 0.3 * len(topics.intersection(tokenize(hit.title + " " + hit.snippet)))
 
 
 # --- BM25 -----------------------------------------------------------------------------
@@ -142,11 +146,42 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
 
 
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
-    """Stand-in (Owner 3): ranks on title and snippet only, and ignores the opened pages.
+    """Rank opened sources using availability, evidence, relevance and role."""
+    bodies = [" ".join(s.text for s in c.doc.slices)[:32000] if c.doc else "" for c in found]
+    texts = [f"{c.hit.title} {c.hit.snippet} {body}" for c, body in zip(found, bodies)]
+    matches = bm25(context.query, texts)
+    best = max(matches, default=0) or 1
+    ranked = []
+    for c, body, text, match in zip(found, bodies, texts, matches):
+        problem = c.problem or next((w.code for w in c.warnings
+                                     if w.code in {"login_required", "not_found"}), "")
+        if problem or not body.strip() or (c.doc and c.doc.status >= 400):
+            result = RankedHit(c.hit, 0.1, f"Page unavailable ({problem or 'no usable text'}).")
+            ranked.append((-10 + match / best, result))
+            continue
+        trust, reason = _evidence(c.hit, body, context.query)
+        terms = set(tokenize(" ".join(role_topics(context.role)))) & set(tokenize(text))
+        why = reason
+        if terms:
+            why += " Covers " + ", ".join(sorted(terms)) + "."
+        identifiers = re.findall(r"\b[\w.-]*\d[\w.-]*\b", context.query.lower())
+        exact = sum(identifier in text.lower() for identifier in set(identifiers))
+        score = match / best + 2 * trust + min(len(terms), 4) * 0.5 + min(exact, 3) * 0.3
+        ranked.append((score, RankedHit(c.hit, trust, why[:300])))
+    return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])]
 
-    The server cancels this when time runs short and falls back to rank_hits.
-    """
-    return rank_hits([candidate.hit for candidate in found], context)
+
+def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
+    host = (urlsplit(hit.url).hostname or "").lower()
+    measured = re.search(r"\bwe (measured|tested|ran|observed)\b", body, re.I)
+    if measured and re.search(r"\d+(?:\.\d+)?\s*(?:ms|seconds?|hours?|kg|mb|%)", body, re.I):
+        return 0.9, "Reports first-hand measurements with units."
+    if re.search(r"affiliate (?:link|commission)|top 10", hit.title + " " + body, re.I):
+        return 0.3, "Contains an affiliate disclosure or a ranked list."
+    names = set(tokenize(query)) - STOPWORDS
+    if host.endswith((".gov", ".gov.uk")) or names.intersection(host.split(".")[:-1]):
+        return 0.8, "Published by a government or a domain named in the query."
+    return 0.5, "Page opened successfully. Source authority is unconfirmed."
 
 
 def _why(hit: Hit, query: str) -> str:

@@ -142,3 +142,21 @@ def test_table_that_does_not_match_gets_no_lift():
     assert table_score(table, "total assets 2021") == 0
     prose = Slice("b", "section", "Assets", ("Report", "Assets"), "Total assets grew in 2021.")
     assert rank_slices([table, prose], "total assets 2021")[0] is prose
+
+def test_opened_evidence_and_role_change_first_result():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+
+    texts = ["Cost pricing and billing fees", "API limits and implementation integration",
+             "Isolation permissions and patching vulnerabilities", "We measured 40 ms latency."]
+    texts += ["Top 10 latency tips"] * 3
+    found = []
+    for i, text in enumerate(texts):
+        hit = Hit(f"https://source{i}.test/", "Guide")
+        doc = Document(hit.url, 200, "Guide", None, (Slice("a", "section", "", (), text),))
+        found.append(Candidate(hit, doc))
+    for i, role in enumerate(["finance", "engineering", "security"]):
+        ranked = asyncio.run(rank_candidates(found, QueryContext("guide", role)))
+        assert ranked[0].hit == found[i].hit
+    ranked = asyncio.run(rank_candidates(found[3:], QueryContext("latency")))
+    assert ranked[0].hit == found[3].hit
