@@ -235,6 +235,22 @@ def _result_key(url: str) -> str:
     return parts._replace(query=query, fragment="").geturl()
 
 
+RELEASE = re.compile(r"\b(?:released?|releases|versions?|series|lts|stable)\b", re.I)
+
+
+def list_query(query: str) -> str | None:
+    """For "newest" and "previous" questions: a search for the list of all releases or editions."""
+    if not re.search(r"\b(?:latest|newest|most recent)\b", query, re.I):
+        return None
+    subject = re.split(r"[?.]\s", re.sub(r"\bas of \w+ \d{1,2},? \d{4},?", " ", query, flags=re.I))[0]
+    skip = {"when", "what", "which", "how", "on", "give", "latest", "newest", "find", "the"}
+    names = [w for w in re.findall(r"[A-Za-z][\w+#-]*", subject) if w[0].isupper() and w.lower() not in skip]
+    if not names:
+        return None
+    what = "official release notes list of all releases" if RELEASE.search(query) else "list of all editions"
+    return f"{' '.join(dict.fromkeys(names))} {what}"
+
+
 async def search_for_role(lookup, query: str, role: str | None, timeout: float = 4.0) -> list[Hit]:
     """Run each variant through the caller's selected source and fuse its positions."""
     async def timed(q: str):
@@ -245,7 +261,11 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
             raise EngineError("internal", "Search timed out.") from None
 
     queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
+    if extra := list_query(query):
+        queries.append(extra)
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
+    if all(isinstance(result, Exception) for result in lists):
+        lists = [await timed(query)]  # one more try before giving up
     hits = {}
     scores = {}
     for result in lists:
@@ -260,6 +280,4 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
                 continue
             seen.add(key)
             scores[key] = scores.get(key, 0) + 1 / (60 + position)
-    if all(isinstance(result, Exception) for result in lists):
-        raise lists[0]
     return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

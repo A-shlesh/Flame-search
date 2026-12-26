@@ -512,3 +512,172 @@ def test_attached_preview_marker_in_version(suffix):
     upcoming = Hit("https://elm.test/next", f"Elm v5.0{suffix} manual")
     assert ordered_urls("Elm documentation", [upcoming, stable])[0] == stable.url
     assert ordered_urls(f"Elm v5.0{suffix} documentation", [stable, upcoming])[0] == upcoming.url
+
+
+# --- pages that hold the answer ---
+
+
+def page(url, title, *texts, table="", problem=""):
+    """One search result, opened unless it has a problem."""
+    from engine.models import Candidate
+
+    slices = [Slice(str(i), "section", "", (), text) for i, text in enumerate(texts)]
+    if table:
+        slices.append(Slice("t", "table", title, (title,), table))
+    doc = None if problem else Document(url, 200, title, None, tuple(slices))
+    return Candidate(Hit(url, title, texts[0][:200] if texts else ""), doc, problem=problem)
+
+
+def best_first(query, *pages):
+    from engine.rank import rank_candidates
+
+    return [item.hit.url for item in asyncio.run(rank_candidates(list(pages), QueryContext(query)))]
+
+
+def test_full_opinion_beats_a_case_brief():
+    title = "Harlow v. Venn"
+    brief = page("https://study.test/case-briefs/harlow", title + " case brief", "Harlow v. Venn summary: notice, facts, rule.")
+    text = ("Certiorari to the court of appeals. Judge Ames delivered the opinion of the court. "
+            "We hold that notice was due. The judgment is reversed and remanded. ") * 150
+    opinion = page("https://cases.test/12", title, text)
+    assert best_first("Harlow v. Venn majority opinion notice", brief, opinion)[0] == opinion.hit.url
+
+
+def test_full_table_of_the_asked_year_beats_team_news_and_social_media():
+    rows = "\n".join(f"{i} | Land{chr(64 + i)} | {i} | {i + 2} | {i + 9}" for i in range(1, 20))
+    table = "Rank | Nation | Gold | Silver | Total\n" + rows + "\n20 | Norland | 3 | 4 | 7"
+    full = page("https://ref.test/a", "2012 Winter Rowing Games medal table", table=table)
+    other = page("https://ref.test/b", "2016 Winter Rowing Games medal table", table=table)
+    news = page("https://rowing.test/n", "Norland at the Rowing Games", "Norland won medals at the 2012 Rowing Games.")
+    social = page("https://www.instagram.com/x", "2012 Rowing Games medal table Norland", "2012 medal table Norland")
+    urls = best_first("2012 Rowing Games medal table Norland total medals", social, news, other, full)
+    assert urls[0] == full.hit.url and urls[-1] == social.hit.url
+
+
+def test_newest_as_of_a_day_ignores_later_releases_and_trackers():
+    def notes(version, day):
+        return page(f"https://fern-lang.test/{version}", f"Fern {version} released", f"Fern {version} was released on {day}.")
+
+    later, wanted, patch = notes("4.0", "2025-05-02"), notes("3.9.0", "2025-01-10"), notes("3.9.1", "2025-02-20")
+    tracker = page("https://dates.test/fern", "Fern end of life dates", "Fern support dates for the newest stable release.")
+    query = "newest stable Fern release as of March 1, 2025"
+    urls = best_first(query, tracker, later, patch, wanted)
+    assert urls[0] == wanted.hit.url and urls.index(later.hit.url) > urls.index(patch.hit.url)
+
+
+def test_filing_for_the_asked_period_beats_quarters_and_other_years():
+    title = "Larch Corp 10-K"
+    right = page("https://records.gov/larch-20230531.htm", title, "Larch Corp annual report.")
+    later = page("https://records.gov/larch-20240531.htm", title, "Larch Corp annual report 2023.")
+    quarter = page("https://records.gov/larch-20230228x10q.htm", "Larch Corp 10-Q", "Larch Corp 2023 balance sheet.")
+    query = "Larch Corp FY2023 Form 10-K balance sheet inventories May 31, 2023"
+    assert best_first(query, quarter, later, right)[0] == right.hit.url
+
+
+def test_unread_page_comes_after_a_readable_answer():
+    slow = page("https://peaks.test/", "How tall is Mount Alder?", "Mount Alder height", problem="timeout")
+    read = page("https://atlas.test/alder", "Mount Alder", "Mount Alder is 4,120 metres tall.")
+    assert best_first("How tall is Mount Alder?", slow, read)[0] == read.hit.url
+
+
+def test_fact_page_with_the_amount_beats_one_that_defines_the_unit():
+    unit = page("https://units.test/", "Metres per second", "Metre per second is a unit of speed. Sound and light use it. " * 5)
+    fact = page("https://physics.test/", "Sound", "The speed of sound in air is 343 metres per second.")
+    assert best_first("What is the speed of sound in metres per second?", unit, fact)[0] == fact.hit.url
+
+
+def test_same_page_at_two_addresses_takes_one_top_place():
+    text = "The Alder bridge opened in 1931. " * 20
+    first, copy = page("https://ref.test/Alder", "Alder bridge", text), page("https://ref.test/Bridge", "Alder bridge", text)
+    other = page("https://town.test/", "Bridges in town", "The Alder bridge opened in 1931.")
+    assert best_first("When did the Alder bridge open?", first, copy, other)[-1] == copy.hit.url
+
+
+# --- language and publisher ---
+
+
+def test_translation_ranks_just_below_the_same_page_in_the_language_of_the_query():
+    english = page("https://fern.test/3/en/start", "Fern 3 manual", "This is how the program starts and what it does with the files. " * 9)
+    german = page("https://fern.test/3/de/start", "Fern 3 manual", "Das ist der Start und die Datei ist nicht das Programm. " * 9)
+    greek = page("https://fern.test/3/el/start", "Fern 3 manual", "Αυτό είναι το εγχειρίδιο για το πρόγραμμα. " * 12)
+    urls = best_first("latest Fern documentation", greek, german, english)
+    assert urls[0] == english.hit.url and len(urls) == 3
+    assert best_first("latest Fern documentation", greek) == [greek.hit.url]
+    hits = [Hit("https://fern.test/el/3/", "Fern 3 manual"), Hit("https://fern.test/3/", "Fern 3 manual")]
+    assert rank_hits(hits, QueryContext("Fern documentation"))[0].hit == hits[1]
+
+
+@pytest.mark.parametrize("host, official", [
+    ("www.fern-lang.test", True), ("fernproject.test", True), ("bigfern.test", True), ("fernfans.test", False),
+])
+def test_publisher_names_close_to_the_product(host, official):
+    from engine.rank import trust_score
+
+    hit = Hit(f"https://{host}/", "Fern")
+    assert (trust_score(hit, QueryContext("Big Fern release")) == 0.95) is official
+
+
+# --- first-hand tests and paid lists ---
+
+REAL_TEST = ("We ran each queue on one server for a month. Fernq handled 10,000 jobs with a 12 ms median, "
+             "used 80 MB and lost 0 jobs. Mossq took 45 ms and used 310 MB.")
+
+
+def test_real_test_beats_lists_paid_by_commission():
+    lists = [page(f"https://picks{i}.test/", "Best job queues compared",
+                  "We tested the best job queue for 10,000 small jobs. We may earn a commission. Fernq takes 5 ms.")
+             for i in range(3)]
+    real = page("https://marta.test/", "Five queues, one month", REAL_TEST)
+    from engine.rank import rank_candidates
+
+    query = QueryContext("which job queue for 10,000 small jobs on one server, based on a real test")
+    ranked = asyncio.run(rank_candidates([*lists, real], query))
+    assert ranked[0].hit == real.hit and ranked[0].trust == 0.9
+    assert all(item.trust == 0.3 for item in ranked[1:])
+
+
+@pytest.mark.parametrize("url, title, text, trust", [
+    ("https://a.test/", "Kettles", "We tested it. It boils in 90 seconds.", 0.6),
+    ("https://a.test/", "Kettles", REAL_TEST + " We may earn a commission.", 0.5),
+    ("https://records.gov/", "Guide to commissions", "Agents earn a commission.", 0.95),
+])
+def test_first_hand_trust_needs_strong_signs(url, title, text, trust):
+    from engine.rank import _evidence
+
+    assert _evidence(Hit(url, title), text, "kettles")[0] == trust
+
+
+# --- search variants ---
+
+
+def test_newest_question_adds_one_search_for_the_list_of_releases():
+    from engine.search import search_for_role
+
+    asked = []
+
+    async def lookup(q):
+        asked.append(q)
+        return [Hit("https://fern.test/" + str(len(asked)), "Fern")]
+
+    asyncio.run(search_for_role(lookup, "newest Fern release as of March 1, 2025", None))
+    assert asked[1:] == ["Fern official release notes list of all releases"]
+    asked.clear()
+    asyncio.run(search_for_role(lookup, "Fern opening hours", None))
+    assert asked == ["Fern opening hours"]
+
+
+def test_search_is_tried_again_once_when_every_variant_failed():
+    from engine.search import search_for_role
+
+    asked = []
+
+    async def lookup(q):
+        asked.append(q)
+        if len(asked) == 1 or q == "down":
+            raise EngineError("internal", "No answer.")
+        return [Hit("https://fern.test/", "Fern")]
+
+    assert len(asyncio.run(search_for_role(lookup, "fern", None))) == 1
+    with pytest.raises(EngineError):
+        asyncio.run(search_for_role(lookup, "down", None))
+    assert asked == ["fern", "fern", "down", "down"]

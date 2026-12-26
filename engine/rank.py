@@ -55,7 +55,7 @@ def role_score(hit: Hit, context: QueryContext) -> float:
 
 
 YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
-LATEST = re.compile(r"\b(?:latest|newest|most recent|current)\b", re.I)
+LATEST = re.compile(r"\b(?:latest|newest|most recent|current(?! (?:assets|liabilities|ratio)))\b", re.I)
 DOCS = re.compile(r"\b(?:docs?|documentation|manuals?|reference|guides?)\b", re.I)
 OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old version|unsupported version)\b", re.I)
 PREVIEW = re.compile(r"\b(?:alpha|beta|rc|preview|release[ -]candidate)\d*\b", re.I)
@@ -169,7 +169,8 @@ def _previous_index(ordered: list[RankedHit], context: QueryContext, docs: bool,
 
 
 def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
-           outdated: set[str]) -> list[RankedHit]:
+           outdated: set[str], foreign: set[str] = frozenset(),
+           unread: set[str] = frozenset()) -> list[RankedHit]:
     """Compare editions only after checking access, topic and publisher."""
     query = context.query
     docs = bool(DOCS.search(query))
@@ -203,8 +204,10 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
             exact = topic and (named[0] if named else (hit.date or "")[:4]) == year[0]
         stale = hit.url in outdated or bool(OLD.search(f"{hit.title} {urlsplit(hit.url).hostname} {path}"))
         if not (latest or docs or wanted) or year:
+            if _as_of(query):
+                return (1, freshness_score(hit, context), score)  # that year is a limit, not a topic
             if exact and not re.search(r"\b(?:v\.?|vs\.?|versus)\s", query, re.I):
-                score += 10
+                score += 3
             elif stale:
                 score -= 6
             return (1, freshness_score(hit, context), score)
@@ -217,13 +220,301 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
         versioned = bool(edition and edition[0] < 1900)
         stable = not versioned or not _preview(hit, query)
         manual = bool(exact and docs and terms <= host_terms and DOCS.search(_subject_title(hit)))
-        return (1, exact, freshness_score(hit, context), relevant, not stale, stable, primary,
-                manual, current, coverage, versioned if docs else named, edition, score)
+        read = primary or hit.url not in unread
+        return (1, exact, freshness_score(hit, context), relevant, read, not stale, stable, primary,
+                manual, current, coverage, versioned if docs else named, edition, hit.url not in foreign, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
     if previous and len(ordered) > 1:
         ordered.insert(1, ordered.pop(_previous_index(ordered, context, docs, terms)))
     return ordered
+
+
+# --- language ---
+
+LANGUAGES = frozenset(
+    "ar bg bn ca cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru "
+    "sk sl sr sv th tr uk vi zh".split()
+)
+FOREIGN_WORDS = frozenset(
+    "der die das und ist nicht le les des est une dans el los las del una por para il di che della "
+    "het een van niet och att som det og ikke w na jest sie nie e o os uma nao ve bir ile dan yang".split()
+)
+
+
+def _is_foreign(text: str) -> bool:
+    """True if the text is clearly not English: another alphabet, or another language's small words."""
+    text = text[:6000]
+    letters = [c for c in text if c.isalpha()]
+    if sum(ord(c) > 0x24F for c in letters) > 0.4 * len(letters):
+        return True
+    words = re.findall(r"\w+", text.lower())
+    other = sum(w in FOREIGN_WORDS for w in words)
+    return other >= 2 and other > sum(w in STOPWORDS for w in words)
+
+
+def _translated(hit: Hit, body: str, query: str) -> bool:
+    """True if an English query got a page in another language."""
+    if _is_foreign(query):
+        return False
+    if len(body) > 400:
+        return _is_foreign(body[len(body) // 4 :])  # menus and language lists come first
+    parts = urlsplit(hit.url)
+    codes = [(parts.hostname or "").split(".")[0], *parts.path.lower().split("/")[1:4]]
+    return any(re.split("[-_]", code)[0] in LANGUAGES and len(code) in (2, 5) for code in codes)
+
+
+# --- what kind of answer is asked for ---
+
+AS_OF = re.compile(r"\bas of ([A-Z][a-z]+ \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})")
+CASE = re.compile(r"\b(?:v\.?|vs\.?|versus)\s", re.I)
+FILING = re.compile(r"\bannual report|\b10[- ]?k\b", re.I)
+TABLE = re.compile(
+    r"\btable|\bstandings|\brankings?\b|\bcensus\b|\bmedals?\b|\bbalance sheets?|\bstatements? of\b"
+    r"|\bby (?:state|province|country)\b", re.I
+)
+QUANTITY = re.compile(
+    r"\bhow (?:tall|high|long|deep|wide|far|fast|heavy|big|large|old|hot|cold|many|much)\b"
+    r"|\b(?:height|length|depth|speed|weight|mass|distance|population|temperature|area) of\b", re.I
+)
+FACT = re.compile(
+    QUANTITY.pattern + r"|^(?:who|when|which|where|in what year)\b|\bbirth|\bborn\b|\bbiography\b|\bnamed? (?:for|after)\b"
+    r"|\bnamesake\b|\bdesigne[rd]\b|\bopen(?:ed|ing)\b|\bfounded\b|\byear\b", re.I
+)
+FULL_DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4})\b")
+
+
+def _as_of(query: str) -> str:
+    """The day a "newest as of" question is about, as YYYY-MM-DD, or ""."""
+    found = AS_OF.search(query) if LATEST.search(query) else None
+    return (_stamp(found[1]) or "") if found else ""
+
+
+def _stamp(text: str) -> str | None:
+    return parse_date(re.sub(r"(\w+) (\d{1,2}),? (\d{4})", r"\1 \2, \3", text))
+
+
+# --- answers in the page text ---
+
+INSTRUCTIONS = frozenset(
+    "answer give use cite quote report million dollar supported contradicted exact sentence claim both "
+    "number brief filing per not than rather only full its official".split()
+)
+MAX_READ = 300_000  # letters of one page to look through
+
+
+def _specific(query: str) -> set[str]:
+    words = _name_words(query) - INSTRUCTIONS
+    return {w for w in words if len(w) > 1 and not re.fullmatch(r"\d\d?", w)} or words
+
+
+def _holds(text: str, word: str) -> bool:
+    """`text` is lower case. A word ending in "y" also finds its plural."""
+    stem = word[:-1] if len(word) > 4 and word.endswith("y") else word
+    return bool(re.search(rf"\b{re.escape(word)}\b", text)) if len(stem) < 5 else stem in text
+
+
+def _weights(query: str, texts: list[str]) -> dict[str, float]:
+    """How telling each word of the query is: rare ones among these pages count most."""
+    weights = {}
+    for word in _specific(query):
+        count = sum(_holds(text, word) for text in texts)
+        weights[word] = math.log(1 + (len(texts) - count + 0.5) / (count + 0.5)) + 0.2
+    return weights
+
+
+def _passage_score(slices: Sequence[Slice], weights: dict[str, float]) -> float:
+    """0 to 1: the largest share of the query's telling words found together in one slice."""
+    best, read = 0.0, 0
+    for item in slices:
+        text = f"{item.title}\n{item.text}".lower()
+        best = max(best, sum(w for word, w in weights.items() if _holds(text, word)))
+        read += len(text)
+        if read > MAX_READ:
+            break
+    return best / (sum(weights.values()) or 1)
+
+
+AMOUNT = re.compile(
+    r"\d[\d,. ]*(?:%|°|[a-zµ]{1,3}/[a-z]|(?:met(?:er|re)|kilomet(?:er|re)|mile|feet|foot|ft|inch|km|cm|mm|m|kg|ton|tonne"
+    r"|pound|gram|year|day|hour|minute|second|people|million|billion)s?\b)|\d{1,3}(?:,\d{3})+", re.I
+)
+MEASURE_WORDS = frozenset(
+    "tall high long deep wide far fast heavy big large old hot cold many much year date day when birth "
+    "metre meter second kilometre kilometer mile feet foot hour name history biography".split()
+)
+
+
+def _value_score(body: str, query: str) -> float:
+    """0 to 1: how many of the question's subject words stand in one sentence with a value.
+
+    The value is an amount for "how tall", and a year for "when" or "birth year".
+    """
+    if QUANTITY.search(query):
+        value = AMOUNT
+    elif re.search(r"^when\b|\byear\b|\bbirth|\bborn\b|\bopen(?:ed|ing)\b|\bfounded\b", query, re.I):
+        value = YEAR
+    else:
+        return 0
+    subject = _specific(query) - MEASURE_WORDS
+    if not subject:
+        return 0
+    best = 0
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", body):
+        if len(sentence) < 600 and value.search(sentence):
+            text = sentence.lower()
+            best = max(best, sum(_holds(text, word) for word in subject))
+    return best / len(subject)
+
+
+def _row_score(slices: Sequence[Slice], title: str, query: str) -> float:
+    """0 to 1: a table row named in the query, with numbers, in a table about the query's topic."""
+    asked = _specific(query)
+    named_page = _name_words(title)
+    best, read = 0.0, 0
+    for item in slices:
+        read += len(item.text)
+        if read > MAX_READ:
+            break
+        if item.kind != "table":
+            continue
+        lines = item.text.split("\n")
+        about = named_page | _name_words("\n".join((*item.path, item.title, *lines[:2])))
+        for line in lines:
+            cells = line.split(" | ")
+            if sum(bool(re.search(r"\d", cell)) for cell in cells[1:]) < 2:
+                continue
+            name = next((c for c in cells[:2] if re.search(r"[A-Za-z]{2}", c)), "")
+            row = _name_words(re.sub(r"\([^)]*\)|\[[^]]*\]", "", name))
+            if row and row <= asked:
+                rest = asked - row
+                topic = len(rest & about) / len(rest) if rest else 1
+                best = max(best, 0.4 * min(len(lines) / 20, 1) + 0.6 * min(2 * topic, 1))
+    return best
+
+
+# --- signals for each kind of question ---
+
+OPINION = re.compile(
+    r"delivered the opinion|opinion of the court|\baffirmed\b|\breversed\b|\bremanded\b|\bcertiorari\b"
+    r"|\bdissent|\bconcurring\b|\bcircuit judges?\b|\bper curiam\b|\bwe (?:hold|conclude|affirm|reverse)\b", re.I
+)
+STUDY = re.compile(r"\b(?:briefs?|summary|quiz|flashcards?|study|essays?|explained|encyclopedia)\b", re.I)
+SHOP = re.compile(r"\b(?:tickets?|tours?|shop|buy|book now|things|facts|top \d+|deals?)\b", re.I)
+SOCIAL = re.compile(
+    r"(?:^|\.)(?:facebook|instagram|threads|tiktok|twitter|x|youtube|pinterest|reddit|linkedin|quora)\.(?:com|net)$"
+)
+QUARTER = re.compile(r"10-?q(?![a-z])|\bquarter|(?<![a-z])[1-4]q|q[1-4](?!\d)", re.I)
+
+
+def _opinion_score(hit: Hit, body: str, query: str) -> float:
+    """The full text of the opinion comes before pages about it."""
+    start = f"{hit.title} {body[:3000]}".lower()
+    if not all(_holds(start, name) for name in _party_names(query.lower())):
+        return -2
+    marks = len({m.group().lower() for m in OPINION.finditer(body)})
+    score = min(marks, 5) * 0.5 + 2.5 * min(len(body) / 20000, 1) if marks > 2 else 0
+    return score - 3 * bool(STUDY.search(f"{hit.title} {urlsplit(hit.url).path}"))
+
+
+def _filing_score(hit: Hit, query: str) -> float:
+    """The annual report for the asked year, not a quarter or another year."""
+    label = f"{hit.title} {unquote(hit.url)}"
+    if QUARTER.search(label) and not QUARTER.search(query):
+        return -4
+    years = set(YEAR.findall(query))
+    # A fiscal year can end in the next calendar year, so any year of the question will do.
+    found = set(re.findall(r"(?<!\d)((?:19|20)\d{2})(?=\d{4}(?!\d)|(?!\d))", label))
+    score = 2.0 if FILING.search(label) else 0.0
+    # Filings are often named by the last day of their period, such as x-20240630.htm.
+    asked = {_stamp(day) for day in FULL_DATE.findall(query)} - {None}
+    periods = {"-".join(day) for day in re.findall(r"(?<!\d)((?:19|20)\d{2})(\d{2})(\d{2})(?!\d)", label)}
+    if asked and periods:
+        return score + (4 if asked & periods else -4)
+    if years and found:
+        score += 3 if years & found else -4
+    return score
+
+
+def _topic_score(hit: Hit, query: str) -> float:
+    """A page whose whole title is in the question is about that very topic."""
+    title = _name_words(re.split(r"\s+[-—|–]\s+", hit.title)[0])
+    return 2 if len(title) > 1 and title <= _name_words(query) else 0
+
+
+def _table_year_score(hit: Hit, query: str) -> float:
+    """A page titled with another year holds another table."""
+    years, named = set(YEAR.findall(query)), set(YEAR.findall(hit.title))
+    return (1.5 if years & named else -4) if years and named else 0
+
+
+def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
+    """The release that was newest on that day, or a list of releases that reaches it."""
+    if _preview(hit, query) or re.search(r"\bdraft\b", f"{hit.title} {hit.url}", re.I):
+        return -6
+    year_before = f"{int(limit[:4]) - 1}{limit[4:]}"
+    in_path = re.search(r"/releases?/v?(\d+(?:[._]\d+)*)", urlsplit(hit.url).path, re.I)
+    version = _title_version(hit, False) or (_version(f"v{in_path[1]}", False) if in_path else ())
+    if version:
+        dated = FULL_DATE.search(hit.title) or FULL_DATE.search(body[:1500])
+        stamp = (_stamp(dated[0]) if dated else None) or hit.date
+        if stamp and stamp > limit:
+            return -8
+        patch = len(version) > 2 and version[2] > 0
+        return (-2 if patch else 3) + (3 if stamp and stamp > year_before else 0)
+    stamps = {_stamp(text) for text in FULL_DATE.findall(body)} - {None}
+    listed = len(set(re.findall(r"\b\d+\.\d+(?:\.\d+)?\b", body))) >= 4
+    if listed and any(year_before < stamp <= limit for stamp in stamps):
+        return 5
+    return 1.5 * bool(re.search(r"\breleases?\b", hit.title, re.I))
+
+
+def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[str, float]) -> float:
+    """How likely this page is to hold the answer itself."""
+    body = " ".join(s.text for s in slices)[:MAX_READ]
+    score = 3 * _passage_score(slices, weights)
+    if SOCIAL.search(urlsplit(hit.url).hostname or ""):
+        score -= 8
+    if CASE.search(query):
+        return score + _opinion_score(hit, body, query)
+    if limit := _as_of(query):
+        return score + _release_score(hit, body, query, limit)
+    if FILING.search(query):
+        score += _filing_score(hit, query)
+    if TABLE.search(query):
+        score += 4 * _row_score(slices, hit.title, query)
+        if not FILING.search(query):
+            score += _table_year_score(hit, query) + _topic_score(hit, query)
+        score -= 3 * bool(re.search(r"/talk:", hit.url, re.I))
+    elif FACT.search(query):
+        score += (1.5 + _topic_score(hit, query)) * min(len(body) / 8000, 1)
+        score -= 2 * bool(SHOP.search(hit.title) and not SHOP.search(query))
+        score += 3 * _value_score(body, query)
+        if re.search(r"\bbirth|\bborn\b", query, re.I):
+            score += bool(re.search(r"\bborn\b[^.]{0,60}\d{4}|\(\d{4}\s?[–-]\s?\d{4}\)", body))
+    return score
+
+
+def _is_named_source(hit: Hit, trust: float, query: str) -> bool:
+    """True for the exact filing, opinion or official document a question names."""
+    if trust < 0.95 and not CASE.search(query):
+        return False
+    if CASE.search(query):
+        return _party_names(query.lower()) <= set(tokenize(hit.title))
+    if FILING.search(query):
+        return _filing_score(hit, query) >= 4
+    return not (FACT.search(query) or TABLE.search(query))
+
+
+def _copies(found: Sequence[tuple[Hit, str]]) -> set[str]:
+    """URLs of pages that repeat an earlier one: the same title and text at another address."""
+    seen, copies = set(), set()
+    for hit, text in found:
+        mark = (_subject_title(hit).lower(), text[:1500])
+        if text and mark in seen:
+            copies.add(hit.url)
+        seen.add(mark)
+    return copies
 
 
 # --- BM25 -----------------------------------------------------------------------------
@@ -309,17 +600,24 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     relevance = bm25(context.query, [f"{h.title}\n{h.snippet}" for h in hits])
     best = max(relevance, default=0) or 1
     scores = [relevance[i] / best + 0.5 * (1 - i / len(hits)) for i in range(len(hits))]
-    ranked = []
+    weights = _weights(context.query, [f"{h.title}\n{h.snippet}".lower() for h in hits])
+    copies = _copies([(h, h.snippet) for h in hits])
+    ranked, foreign = [], set()
     for i, hit in enumerate(hits):
         hit = _dated(hit)
         total = scores[i] + role_score(hit, context)
+        snippet = Slice("", "section", hit.title, (), hit.snippet)
+        total += _answer_score(hit, [snippet], context.query, weights) - 6 * (hit.url in copies)
+        if _translated(hit, hit.snippet, context.query):
+            foreign.add(hit.url)
+            total -= 3
         trust = min(max(trust_score(hit, context), 0.0), 1.0)
         total += _priority(hit, context, trust) + _fact_score(hit, context.query)
         why = _why(hit, context.query)
         if context.max_age_days or LATEST.search(context.query) or DOCS.search(context.query):
             why += _age_note(hit, context)
         ranked.append((total, RankedHit(hit, trust, why)))
-    return _order(ranked, context, set())
+    return _order(ranked, context, set(), foreign)
 
 
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
@@ -328,8 +626,10 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
     texts = [f"{c.hit.title} {c.hit.snippet} {body}" for c, body in zip(found, bodies)]
     matches = bm25(context.query, texts)
     best = max(matches, default=0) or 1
+    weights = _weights(context.query, [text.lower() for text in texts])
+    copies = _copies([(c.hit, body) for c, body in zip(found, bodies)])
     ranked = []
-    outdated = set()
+    outdated, foreign, unread = set(), set(), set()
     for c, body, text, match in zip(found, bodies, texts, matches):
         warnings = {w.code for w in c.warnings}
         status = c.doc.status if c.doc else None
@@ -362,13 +662,22 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
         elif context.role and c.hit.title:
             why += " " + c.hit.title
         score = match / best + trust + _priority(c.hit, context, trust)
+        score += {0.9: 1.5, 0.3: -1.5}.get(trust, 0)  # first-hand tests, paid lists
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
+        if not c.doc:
+            unread.add(hit.url)
+            score -= 1 if _is_named_source(hit, trust, context.query) else 5
         if "outdated" in warnings or (c.doc and OLD.search(c.doc.title)):
             outdated.add(hit.url)
         score += _fact_score(hit, context.query, body)
+        read = c.doc.slices if c.doc else [Slice("", "section", hit.title, (), hit.snippet)]
+        score += _answer_score(hit, read, context.query, weights) - 6 * (hit.url in copies)
+        if _translated(hit, body or hit.snippet, context.query):
+            foreign.add(hit.url)
+            score -= 3
         note = _age_note(hit, context)
         ranked.append((score, RankedHit(hit, trust, why[:300 - len(note)] + note)))
-    return _order(ranked, context, outdated)
+    return _order(ranked, context, outdated, foreign, unread)
 
 
 def _fact_score(hit: Hit, query: str, body: str = "") -> int:
@@ -379,19 +688,55 @@ def _fact_score(hit: Hit, query: str, body: str = "") -> int:
     return 2 if body.strip() else 0
 
 
+def _is_publisher(brand: str, query: str) -> bool:
+    """True if the site is named after one or two words of the query, as in "pine-lang" for Pine."""
+    words = re.findall(r"\w+", query.lower())
+    names = (set(words) | set(tokenize(query))) - STOPWORDS
+    names |= {a + b for a, b in zip(words, words[1:]) if a not in STOPWORDS and len(a + b) > 5}
+    core = re.sub(r"-?(?:lang|project|docs|software|foundation|db)$", "", brand)
+    return bool({brand, core} & names)
+
+
+TOP_LIST = re.compile(r"\btop\s+10\b|affiliate (?:link|commission)", re.I)
+LISTING = re.compile(r"\b(?:top\s+\d+|best|ranked|picks|compared|reviewed|roundup)\b", re.I)
+COMMISSION = re.compile(
+    r"\b(?:earns?|receives?|get) (?:an? )?(?:small |affiliate |referral )*commissions?\b"
+    r"|\baffiliate (?:links?|commissions?|partners?)\b", re.I
+)
+MEASURED = re.compile(r"\b(?:we|i) (?:measured|tested|ran|observed|timed|benchmarked)\b", re.I)
+VALUE = re.compile(
+    r"\b\d[\d,.]*\s?(?:ms|s|seconds?|minutes?|hours?|days?|kg|g|kb|mb|gb|db|°?c|%|jobs?|requests?)(?!\w)", re.I
+)
+METHOD = re.compile(
+    r"\b(?:using an? |logged|calibrated|repeated|each run|\w+ runs\b|test setup|the same (?:\w+ )?(?:machine|server|hardware|load|data|input|stream)"
+    r"|on one (?:machine|server)|for (?:a|one|\w+) (?:days?|weeks?|months?)|every \d+)", re.I
+)
+
+
+def _measured(body: str) -> bool:
+    """A real first-hand test: several different values, and a word on how it was done."""
+    values = {m.group().lower() for m in VALUE.finditer(body)}
+    return bool(MEASURED.search(body) and len(values) >= 3 and METHOD.search(body))
+
+
 def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     host = (urlsplit(hit.url).hostname or "").lower()
     labels = host.split(".")
     brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
     if set(labels[:-2]) & {"community", "forum", "forums", "discuss"}:
         return 0.55, "Community discussion hosted on the publisher’s domain."
-    if host.endswith((".gov", ".gov.uk")) or brand in (set(tokenize(query)) - STOPWORDS):
+    if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query):
         return 0.95, "Published by a government or the organization named in the search."
-    measured = re.search(r"\bwe (measured|tested|ran|observed)\b", body, re.I)
-    if measured and re.search(r"\d+(?:\.\d+)?\s*(?:ms|seconds?|hours?|kg|mb\b|%)", body, re.I):
-        return 0.9, "Reports first-hand measurements with units."
-    if re.search(r"\btop\s+10\b|affiliate (?:link|commission)", hit.title, re.I):
-        return 0.3, "Title identifies a ranked list or affiliate content."
+    listed = bool(LISTING.search(hit.title))
+    paid = bool(COMMISSION.search(f"{hit.title} {hit.snippet} {body}"))
+    if TOP_LIST.search(hit.title) or (paid and (listed or re.search(r"\bguide\b", hit.title, re.I))):
+        return 0.3, "A ranked list or buying guide, or a page paid by commission."
+    text = f"{hit.title}\n{body}"
+    if not listed and not paid and MEASURED.search(text):
+        if _measured(text):
+            return 0.9, "Reports first-hand measurements with units and how they were made."
+        if VALUE.search(body):
+            return 0.6, "Mentions its own measurement, but not how it was made."
     return 0.5, "Source authority is unconfirmed."
 
 
@@ -401,7 +746,9 @@ def _priority(hit: Hit, context: QueryContext, trust: float) -> float:
     title = hit.title.lower()
     words = set(tokenize(query)) - STOPWORDS
     title_words = set(tokenize(title))
-    score = 4.0 if trust == 0.95 and words.intersection(title_words | set(tokenize(hit.snippet))) else 0
+    # For a table or a fact, what the page says matters more than who runs the site.
+    official = 1.5 if (TABLE.search(query) or FACT.search(query)) and not FILING.search(query) else 4.0
+    score = official if trust == 0.95 and words.intersection(title_words | set(tokenize(hit.snippet))) else 0
     filing = re.search(r"annual report|form 10[- ]?k|10[- ]?k", query)
     case = re.search(r"\b(?:v\.?|vs\.?|versus)\s", query)
     if not (filing or case):
