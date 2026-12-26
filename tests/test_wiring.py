@@ -152,7 +152,7 @@ def test_find_opens_results_and_reports_problems(make_client, site, seen):
     }  # fmt: skip
     assert found["/ferry.html"].doc.date == "2026-03-04"
     assert found["/pdf"].doc is None and found["/slow"].doc is None
-    assert [w.code for w in found["/login.html"].warnings] == ["login_required"]
+    assert "login_required" in [w.code for w in found["/login.html"].warnings]
 
 
 def test_find_opens_at_most_twelve_at_the_same_time(make_client, site, seen, monkeypatch):

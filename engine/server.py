@@ -9,7 +9,7 @@ import logging
 import pkgutil
 import time
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
@@ -35,6 +35,7 @@ from .models import (
     FetchedPage,
     Hit,
     QueryContext,
+    Slice,
     Warning,
 )
 
@@ -44,7 +45,10 @@ KIB = 1024
 FIND_LIMIT = INSPECT_LIMIT = 64 * KIB
 OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
-MAX_RESULTS, MAX_SLICES, MAX_WARNINGS = 10, 200, 20
+MAX_RESULTS, MAX_WARNINGS = 10, 20
+# Pages with more slices than LIST_ALL get a short outline: best matches, then main sections.
+LIST_ALL, BEST, MAIN_SECTIONS = 40, 20, 25
+MINOR_PLACES = 2  # how far a minor slice drops in the ranking
 OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
@@ -123,6 +127,29 @@ def _fit_list(payload: dict, key: str, limit: int) -> bool:
             del items[index:]
             return True
     return False
+
+
+def _main_sections(slices: Sequence[Slice]) -> list[Slice]:
+    """The first slice of each main section, by the shortest path that tells sections apart."""
+    slices = [item for item in slices if not item.minor]
+    for depth in range(1, max((len(item.path) for item in slices), default=0) + 1):
+        firsts: dict[tuple[str, ...], Slice] = {}
+        for item in slices:
+            firsts.setdefault(item.path[:depth], item)
+        if len(firsts) > 1:
+            return list(firsts.values())
+    return []
+
+
+def _outline(slices: Sequence[Slice], ranked: list[Slice]) -> list[Slice]:
+    """What /inspect lists: everything on a short page, else the best and the main sections."""
+    places = {item.slice_id: i + MINOR_PLACES * item.minor for i, item in enumerate(ranked)}
+    ranked = sorted(ranked, key=lambda item: (places[item.slice_id], item.minor))
+    if len(slices) <= LIST_ALL:
+        return ranked
+    best = ranked[:BEST]
+    sections = [item for item in _main_sections(slices) if item not in best]
+    return best + sections[:MAIN_SECTIONS]
 
 
 def _as_dicts(warnings: tuple[Warning, ...]) -> list[dict]:
@@ -290,14 +317,16 @@ def create_app(
                     "title": item.title,
                     "tokens": count_tokens(item.content),
                 }
-                for item in ranked[:MAX_SLICES]
+                for item in _outline(doc.slices, ranked)
             ],
             "warnings": _as_dicts(warnings),
         }
-        cut = _fit_list(payload, "outline", INSPECT_LIMIT - 400)  # room for the warning below
-        if cut or len(ranked) > MAX_SLICES:
-            shown = len(payload["outline"])
-            detail = f"Showing the {shown} best matches of {len(ranked)} slices."
+        _fit_list(payload, "outline", INSPECT_LIMIT - 400)  # room for the warning below
+        if left_out := len(ranked) - len(payload["outline"]):
+            detail = (
+                f"{left_out} of {len(ranked)} slices were left out. Listed: the best matches and "
+                "the main sections. Inspect again with other words to find more."
+            )
             payload["warnings"].append(Warning("partial", detail).as_dict())
         return _encode(payload)
 

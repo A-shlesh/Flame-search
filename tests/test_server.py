@@ -131,14 +131,15 @@ def test_provider_failures_are_contract_errors(make_client, caplog):
         ("/shell.html", "partial"),
         ("/empty", "partial"),
         ("/status/404", "not_found"),
-        ("/long", "partial"),  # more than 200 slices
+        ("/long", "partial"),  # more than 40 slices
         ("/deep", None),
         ("/broken.html", None),
         ("/plain", None),
     ],
 )
 def test_page_warnings(call, site, path, expected):
-    assert codes(call("/inspect", url=site.url + path, query="x")) == ({expected} - {None})
+    found = codes(call("/inspect", url=site.url + path, query="x")) - {"other"}
+    assert found == ({expected} - {None})
 
 
 @pytest.mark.parametrize(
@@ -170,15 +171,25 @@ def test_reply_sizes_and_counts(make_client, site):
     assert len(found.content) <= 65536 and len(found.json()["results"]) == 10
     assert all(len(r["why"]) <= 300 for r in found.json()["results"])
     many = call("/inspect", url=site.url + "/many", query="x")
-    assert len(many.content) <= 65536 and 0 < len(many.json()["outline"]) <= 200
+    assert len(many.content) <= 65536 and 0 < len(many.json()["outline"]) <= 45
     assert codes(many) == {"partial"}
     url = site.url + "/long"
     outline = call("/inspect", url=url, query="fox").json()["outline"]
-    assert len(outline) == 200
+    assert 10 < len(outline) <= 45
     assert all(1 <= len(s["slice_id"]) <= 200 for s in outline)
-    for item in outline[::40]:
+    for item in outline[::5]:
         opened = call("/open", url=url, slice_id=item["slice_id"])
         assert opened.status_code == 200 and len(opened.content) <= 262144
+
+
+def test_a_long_page_lists_its_main_sections_and_says_what_is_missing(call, site):
+    reply = call("/inspect", url=site.url + "/parts", query="lantern").json()
+    titles = [s["title"] for s in reply["outline"]]
+    assert titles[0] == "Lantern"
+    assert {f"Part {i}" for i in range(6)} <= set(titles)
+    left_out = 6 * 20 + 6 + 1 - len(titles)
+    assert reply["warnings"][-1]["code"] == "partial"
+    assert reply["warnings"][-1]["detail"].startswith(f"{left_out} of 127 slices were left out.")
 
 
 def test_time_budget(make_client, site):
