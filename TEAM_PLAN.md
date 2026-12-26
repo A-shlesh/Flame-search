@@ -105,12 +105,16 @@ inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 | 5 | No AI | Normal rules. The engine must still be good here, also if Google is down |
 
 - Everyone uses the same `.env`, which holds one Gemini key per person (`GEMINI_API_KEY_1` to `_4`).
-  Set `GEMINI_KEY_NUMBER` to your owner number, so each laptop uses its own key. Without a key,
-  `ask_json` returns None and the normal rules are used.
+  `GEMINI_KEY_NUMBER` is the key a laptop tries first, so set it to your owner number. The other keys
+  are fallbacks. Blank keys are skipped. With no keys, `ask_json` returns None and the normal rules
+  are used.
 - The same key works for all four models. The list comes from `GEMINI_MODELS` in `.env`. Use a low thinking level
   to keep answers fast.
-- Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
-- After an error or a 429, skip that model for a minute and use the next one.
+- Make at most one successful AI call per request, and stop as soon as one works. Cache answers by a hash of the input.
+- If a key is rejected or out of quota (401, 403 or 429), try the next key with the same model, and
+  rest the failed key for a minute.
+- If a model is slow or overloaded (timeout or 503), try the next model. Another key won't help.
+- Everything together must fit in the 5 seconds. Never log a key, only its number.
 - Gemini limits differ per project, so check yours in AI Studio. Google may use free-tier input to
   improve its products, which is another reason to send public pages only.
 - ElevenLabs makes speech, and the benchmark only reads text, so it can't raise our score. It is a
