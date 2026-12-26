@@ -441,7 +441,13 @@ def _following(item: Slice, slices: Sequence[Slice]) -> Slice | None:
 FACT = re.compile(
     r"\b(?:birth|born|biography|namesake|named|design(?:ed|er)?|architect|founde[dr]|founding|opened|opening"
     r"|dedicat\w+|launch\w*|prize|laureate|inventor)\b", re.I)
+KIN = r"(?:father|mother|son|daughter|husband|wife|widow|brother|sister|(?:son|father)-in-law)"
 SAYS = {  # what a question asks for: how a sentence says it
+    re.compile(rf"\b{KIN}\b", re.I): re.compile(rf"\b{KIN}\b", re.I),
+    re.compile(r"\bco-?(?:recipient|laureate|winner|founder)|\bshared\b|\bjoint", re.I):
+        re.compile(r"\bshar(?:ed|ing)\b[^.]{0,80}\b(?:prize|award)[^.]{0,80}\bwith\b|\b(?:prize|award)[^.]{0,60}\bshared with\b"
+                   r"|\bjoint(?:ly)?\b[^.]{0,40}\b(?:award|prize|winner|found)|\btogether with\b[^.]{0,80}\b(?:prize|award|found)"
+                   r"|\bco-?(?:recipient|laureate|winner|founder)", re.I),
     re.compile(r"\bnamesake|\bnamed\b", re.I): re.compile(r"\bnamed (?:\w+ )?(?:after|for|in)\b|\bin hono(?:u)?r of\b", re.I),
     re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"\bdesigned (?:by|the)\b|\bdesigner\b|\barchitect\b", re.I),
     re.compile(r"\bprize|\blaureate", re.I): re.compile(r"\bprizes?\b.{0,80}\b(?:19|20)\d\d\b|\b(?:19|20)\d\d\b.{0,80}\bprizes?\b", re.I),
@@ -452,6 +458,7 @@ ROWS = {  # the same in a table of facts
     re.compile(r"\bchief engineer|\bstructural engineer", re.I): re.compile(r"^(?:chief |structural )?engineers?$|^engineering design by$", re.I),
 }
 TOP = 8  # how many slices the head of an article takes
+AWARD = re.compile(r"[\w ,.'()-]{0,60}\b(?:prize|award|medal)\b[\w ,.'()-]{0,40}\b(?:19|20)\d\d$", re.I)  # "Nobel Peace Prize 1917"
 TOPIC = re.compile(r"\b(?:names?|naming|etymology|opening|dedication|launch|design)\b", re.I)
 HATNOTE = re.compile(r"this (?:article|page) |for (?:other|the) |in this ", re.I)
 LONG_LINE = 1000  # characters
@@ -478,6 +485,13 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
         if rows := sorted(rows):
             found.append(_part(item, lines, rows))
             break
+    if re.search(r"\bprize|\blaureate|\baward", query, re.I):
+        for item in slices[:TOP]:
+            lines = item.text.split("\n")
+            named = [n for n, line in enumerate(lines) if AWARD.match(line)][:1]
+            if named and not any(lines[named[0]] in part.text for part in found):
+                found.append(_part(item, lines, named))
+                break
     wanted = [NEAR[event] for event in EVENTS if event in asked]
     wanted += [says for asks, says in SAYS.items() if asks.search(query)]
     formal = re.search(r"\bofficial|\bdate\b", query, re.I)
@@ -517,7 +531,7 @@ def _lead(slices: Sequence[Slice], page_title: str) -> Slice | None:
         for number, line in enumerate(lines):
             if len(line) < 60 or not subject & set(tokenize(line[:40])) or HATNOTE.match(line):
                 continue
-            if re.search(r"\b(?:is|was|are|were) (?:an?|the|one)\b", line[:500]):
+            if re.search(r"\b(?:is|was|are|were) (?:an?|the|one|founded|established|created)\b", line[:500]):
                 sentences = _sentences(line)
                 last = 0
                 while last + 1 < len(sentences) and len(" ".join(sentences[: last + 2])) <= LEAD:
@@ -546,7 +560,9 @@ def _sentence(slices: Sequence[Slice], query: str, says: re.Pattern) -> Slice | 
         head = len(item.path) < 2 and any(item is one for one in slices[:TOP])  # the introduction
         scores[n] += best * max(about, 0.8 * head)
     item, line, number, sentence = places[max(range(len(places)), key=lambda n: (scores[n], -n))]
-    unclear = number > 0 and re.match(r"(?:it|he|she|this|they|these|the name)\b", sentence, re.I)
+    unclear = number > 0 and (
+        re.match(r"(?:it|he|she|this|they|these|the name)\b", sentence, re.I)
+        or re.search(rf"\b(?:his|her) (?:late |eldest |only )?{KIN}\b", sentence, re.I))  # whose, says the one before
     return _part_of_line(item, line, number - bool(unclear), number)
 
 
@@ -609,8 +625,8 @@ LIMITS = {  # the limits a program meets first
     "processor": re.compile(r"\bv?cpus?\b(?! time)", re.I),
     "concurrency": re.compile(r"\bconcurren", re.I),
 }
-APART = re.compile(r"\b(?:isolat\w+|sandbox\w*|separate\w*|own)\b", re.I)
-WHOSE = re.compile(r"\b(?:tenants?|customers?|accounts?|process|memory|workloads?|functions?|containers?|virtual machines?|microvms?)\b", re.I)
+APART = re.compile(r"\b(?:isolat\w+|sandbox\w*|separate\w*|own|virtuali[sz]ed)\b", re.I)
+WHOSE = re.compile(r"\b(?:tenants?|customers?|accounts?|process|memory|workloads?|functions?|containers?|virtual machines?|(?:micro)?vms?|jobs?)\b", re.I)
 PATCH = re.compile(r"\b(?:patch\w*|security updates?|security fix\w*)\b", re.I)
 PACE = re.compile(r"\b(?:hours?|days?|weekly|automatic\w*|within|regular\w*|continuous\w*)\b", re.I)
 FREE = re.compile(r"\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,40}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
@@ -647,15 +663,36 @@ def _own_table(table: Slice, slices: Sequence[Slice], query: str) -> list[Slice]
 EACH = re.compile(r"([$€£¥]\s?\d[\d.,]*)\s*(?:usd\s*)?(?:/|per|for every)\s*\w", re.I)
 
 
+BILLED = {  # what a free amount is about
+    "calls": re.compile(r"\b(?:requests?|executions?|invocations?|calls|operations|reads|writes)\b", re.I),
+    "compute": re.compile(r"\bv?cpu\b|\bcompute\b|\bgb-s", re.I),
+    "memory": re.compile(r"\b(?:ram|memory|gib-seconds?)\b", re.I),
+    "storage": re.compile(r"\bstorage\b|\bstored\b", re.I),
+    "traffic": re.compile(r"\b(?:transfer|egress|bandwidth)\b", re.I),
+}
+
+
+def _free(slices: Sequence[Slice]) -> list[Slice]:
+    """The free amounts of the section that covers most of what is billed."""
+    best: tuple[int, list[Slice]] = 0, []
+    for item in slices:
+        lines = item.text.split("\n")
+        rows = [n for n, line in enumerate(lines) if len(line) <= LONG_LINE and FREE.search(line)][:4]
+        kinds = {kind for n in rows for kind, says in BILLED.items() if says.search(lines[n])}
+        if len(kinds) > best[0]:
+            best = len(kinds), [_part(item, lines, rows)]
+    return best[1]
+
+
 def _prices(slices: Sequence[Slice]) -> list[Slice]:
     """The free amounts and the first unit prices, on a page that has no table of them."""
-    free: list[Slice] = []
+    free = _free(slices)
     prices: list[Slice] = []
     known: set[str] = set()
     for item in slices:
         lines = item.text.split("\n")
         for number, line in enumerate(lines):
-            if len(line) > LONG_LINE:
+            if len(line) > LONG_LINE or any(line in part.text for part in free):
                 continue
             price = None
             after = next((n for n in (number + 1, number + 2) if n < len(lines) and PRICE.match(lines[n])), 0)
@@ -667,10 +704,6 @@ def _prices(slices: Sequence[Slice]) -> list[Slice]:
                 label = price.group(1)
                 if label not in known:
                     prices.append(_part(item, lines, [number]))
-            elif FREE.search(line) and len(free) < 3:
-                label = line.lower()
-                if label not in known:
-                    free.append(_part(item, lines, [number]))
             else:
                 continue
             known.add(label)
@@ -679,7 +712,7 @@ def _prices(slices: Sequence[Slice]) -> list[Slice]:
         size += len(part.text)
         if size <= LONGEST:
             found.append(part)
-    return found if prices else []
+    return found if prices or any(EACH.search(part.text) for part in free) else []
 
 
 def _limits(slices: Sequence[Slice]) -> list[Slice]:
@@ -705,17 +738,25 @@ def _limits(slices: Sequence[Slice]) -> list[Slice]:
     return [_part(item, item.text.split("\n"), numbers) for item, numbers in rows.values()]
 
 
+BARRIER = re.compile(  # what really keeps customers apart
+    r"\b(?:hypervisors?|virtuali[sz]\w+|hardware-backed|micro-?vms?|virtual machines?|firecracker|kvm|(?:inside|in|into|v8) isolates)\b", re.I)
+OWN_KEY = re.compile(r"\bcustomer[- ](?:managed|provided|supplied|owned)\b|\b(?:bring )?your own (?:\w+ )?keys?\b|\bbyok\b", re.I)
+ENCRYPTS = re.compile(r"\b(?:encrypt\w*|keys?|at rest|optional\w*|instead|can|data|variables|secrets)\b", re.I)
+
+
 def _weight(sentence: str, first: re.Pattern, second: re.Pattern) -> int:
     """How much a sentence tells: more words of both kinds, about the product itself."""
     text = sentence.lower()
     told = len(set(first.findall(text))) + len(set(second.findall(text)))
-    return told + 2 * bool(re.search(r"\b(?:we|our|us)\b", text)) + 2 * bool(re.search(r"\bhours?\b", text))
+    barrier = first is APART and 3 * bool(BARRIER.search(text))
+    listed = first is OWN_KEY and 4 * (not re.search(r"[.!?]\W*$", text))  # only a list of topics
+    return told + barrier - listed + 2 * bool(re.search(r"\b(?:we|our|us)\b", text)) + 2 * bool(re.search(r"\bhours?\b", text))
 
 
 def _security(slices: Sequence[Slice]) -> list[Slice]:
-    """How customers are kept apart, and how fast fixes are applied."""
+    """How customers are kept apart, how fast fixes are applied, and whose keys encrypt the data."""
     found = []
-    for first, second in ((APART, WHOSE), (PATCH, PACE)):
+    for first, second in ((APART, WHOSE), (PATCH, PACE), (OWN_KEY, ENCRYPTS)):
         places = [
             (_weight(sentence, first, second), item, line, number)
             for item in slices

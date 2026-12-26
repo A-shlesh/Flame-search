@@ -340,6 +340,29 @@ def test_a_general_question_gets_the_main_limits_prices_or_safeguards(reader):
     assert "isolated process" in opened and "within 24 hours" in opened
 
 
+def test_the_sentence_that_links_two_people_is_shown(reader):
+    lead = "The Tarn Bridge is a bridge in Dorn. " + "It is a well known sight. " * 40
+    more = f"<h2>Works</h2><p>{LONG} Plans led to a bridge designed by Ada Fern. The chief engineer, her son Tom Fern, finished it. {LONG}</p>"
+    opened = first_of(article("Tarn Bridge", lead, more), "Tarn Bridge original designer mother of chief engineer")
+    assert "designed by Ada Fern. The chief engineer, her son Tom Fern, finished it." in opened
+
+
+def test_free_amounts_come_from_the_section_that_covers_most(reader):
+    plans = (f"<h2>Reserved</h2><p>CPU - First 900 vCPU-seconds free per month</p><p>{LONG * 6}</p>"
+             f"<h2>On demand</h2><p>CPU - First 500 vCPU-seconds free per month</p><p>Requests - 7 million requests free per month</p><p>{LONG * 6}</p>")
+    page = site("Pier pricing", f"<h1>Pier pricing</h1>{plans}<h2>Rates</h2><p>The price is $0.20 per million requests.</p><p>{LONG * 9}</p>")
+    opened = first_of(page, "Pier launch review")
+    assert "7 million requests" in opened and "First 500" in opened and "First 900" not in opened and "$0.20 per million" in opened
+
+
+def test_safeguards_name_the_real_barrier_and_whose_keys_encrypt(reader):
+    page = site("Pier security", f"<h1>Pier security</h1><p>{LONG * 9}</p><h2>Design</h2><p>The sandbox isolates code from other customers.</p>"
+                "<p>Each instance of a workload is sandboxed by a virtual machine monitor.</p><h2>Keys</h2><p>Encryption at rest, customer managed keys, audits</p>"
+                "<p>You can optionally use a customer managed key to encrypt your data at rest.</p>")
+    opened = first_of(page, "Pier launch review")
+    assert "virtual machine monitor" in opened and "You can optionally use a customer managed key" in opened
+
+
 # --- the model ---
 
 
