@@ -491,3 +491,24 @@ def test_preview_feature_in_manual_is_not_a_preview_release():
     old = Hit("https://fern.test/v7/", "Fern v7 print preview")
     new = Hit("https://fern.test/v8/", "Fern v8 print preview")
     assert ordered_urls("Fern print preview documentation", [old, new])[0] == new.url
+
+
+def test_numbered_manual_home_beats_release_notes_for_generic_docs():
+    guide = Hit("https://elm.test/3.13/", "3.13 Documentation")
+    notes = Hit("https://elm.test/3.14/changes/3.13.html", "Changes in Elm 3.13 — Elm 3.14 Documentation")
+    assert ordered_urls("Elm 3.13 documentation", [notes, guide])[0] == guide.url
+    assert ordered_urls("Changes in Elm 3.13", [guide, notes])[0] == notes.url
+
+
+def test_current_alias_without_trailing_slash():
+    old = Hit("https://elm.test/docs/v2", "Elm reference")
+    current = Hit("https://elm.test/docs/stable", "Elm reference")
+    assert ordered_urls("Elm documentation", [old, current])[0] == current.url
+
+
+@pytest.mark.parametrize("suffix", ["rc1", "a2", "b3"])
+def test_attached_preview_marker_in_version(suffix):
+    stable = Hit("https://elm.test/manual", "Elm v4.0 manual")
+    upcoming = Hit("https://elm.test/next", f"Elm v5.0{suffix} manual")
+    assert ordered_urls("Elm documentation", [upcoming, stable])[0] == stable.url
+    assert ordered_urls(f"Elm v5.0{suffix} documentation", [stable, upcoming])[0] == upcoming.url

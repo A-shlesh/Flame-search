@@ -59,13 +59,15 @@ LATEST = re.compile(r"\b(?:latest|newest|most recent|current)\b", re.I)
 DOCS = re.compile(r"\b(?:docs?|documentation|manuals?|reference|guides?)\b", re.I)
 OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old version|unsupported version)\b", re.I)
 PREVIEW = re.compile(r"\b(?:alpha|beta|rc|preview|release[ -]candidate)\d*\b", re.I)
+ATTACHED_PREVIEW = re.compile(r"(?<=\d)(?:rc|a|b)\d+\b", re.I)
 
 
 def _preview(hit: Hit, query: str) -> bool:
-    if PREVIEW.search(query):
+    if PREVIEW.search(query) or ATTACHED_PREVIEW.search(query):
         return False
     path = urlsplit(hit.url).path
-    return bool(PREVIEW.search(hit.title) or PREVIEW.search(path))
+    label = f"{hit.title} {path}"
+    return bool(PREVIEW.search(label) or ATTACHED_PREVIEW.search(label))
 
 
 def _dated(hit: Hit, page_date: str | None = None, body: str = "") -> Hit:
@@ -105,6 +107,7 @@ def freshness_score(hit: Hit, context: QueryContext) -> float:
 
 
 def _version(text: str, docs: bool) -> tuple[int, ...]:
+    text = ATTACHED_PREVIEW.sub("", text)
     number = r"(\d{1,4}(?:\.\d{1,5}){0,3})(?!\w|\.\d)"
     match = re.search(r"\b(?:v(?:ersion)?|release|edition)[ /:-]*" + number, text, re.I)
     if not match:
@@ -118,10 +121,13 @@ def _version(text: str, docs: bool) -> tuple[int, ...]:
     return tuple(map(int, match[1].split(".")))
 
 
+def _subject_title(hit: Hit) -> str:
+    # A trailing site label can name a different manual.
+    return re.split(r"\s+[—|–]\s+", hit.title, maxsplit=1)[0]
+
+
 def _title_version(hit: Hit, docs: bool) -> tuple[int, ...]:
-    # A trailing site label can name a newer manual than the release being described.
-    title = re.split(r"\s+[—|–]\s+", hit.title, maxsplit=1)[0]
-    return _version(title, docs)
+    return _version(_subject_title(hit), docs)
 
 
 def _edition(hit: Hit, docs: bool) -> tuple[int, ...]:
@@ -187,7 +193,8 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
         path = unquote(urlsplit(hit.url).path)
         edition = _edition(hit, docs)
         title_terms = set(tokenize(hit.title))
-        coverage = len(terms & title_terms)
+        host_terms = set(tokenize(urlsplit(hit.url).hostname or ""))
+        coverage = len(terms & (title_terms | host_terms))
         relevant = coverage >= len(terms) / 2
         topic = terms <= title_terms or (item.trust == 0.95 and relevant)
         exact = bool(topic and wanted and edition[:len(wanted)] == wanted)
@@ -202,15 +209,16 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
                 score -= 6
             return (1, freshness_score(hit, context), score)
         current = bool(
-            re.search(r"/(?:current|stable|latest)/", path, re.I)
+            re.search(r"/(?:current|stable|latest)(?:/|$)", path, re.I)
             or re.search(r"\b(?:current|stable|latest) version\b", hit.title, re.I)
         )
         primary = item.trust == 0.95
         named = bool(_title_version(hit, docs) or YEAR.search(hit.title))
         versioned = bool(edition and edition[0] < 1900)
         stable = not versioned or not _preview(hit, query)
+        manual = bool(exact and docs and terms <= host_terms and DOCS.search(_subject_title(hit)))
         return (1, exact, freshness_score(hit, context), relevant, not stale, stable, primary,
-                current, coverage, versioned if docs else named, edition, score)
+                manual, current, coverage, versioned if docs else named, edition, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
     if previous and len(ordered) > 1:
