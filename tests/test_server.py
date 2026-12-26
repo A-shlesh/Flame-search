@@ -4,6 +4,7 @@ import time
 import pytest
 
 from engine import fetch
+from engine import server
 from engine.models import CONTRACT, KINDS, WARNING_CODES, EngineError, FetchedPage, Hit
 from tests.conftest import FakeProvider
 
@@ -172,7 +173,7 @@ def test_reply_sizes_and_counts(make_client, site):
     hits = [Hit(f"https://a.test/{i}/{'p' * 1900}", "ü" * 300, "é" * 900) for i in range(30)]
     call = make_client(FakeProvider(hits))
     found = call("/find", **FIND)
-    assert len(found.content) <= 65536 and len(found.json()["results"]) == 10
+    assert len(found.content) <= 65536 and len(found.json()["results"]) == server.OPEN_TOP
     assert all(len(r["why"]) <= 300 for r in found.json()["results"])
     many = call("/inspect", url=site.url + "/many", query="x")
     assert len(many.content) <= 2000 and 0 < len(many.json()["outline"]) <= 6

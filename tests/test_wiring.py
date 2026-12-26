@@ -156,13 +156,13 @@ def test_find_opens_results_and_reports_problems(make_client, site, seen, monkey
     assert "login_required" in [w.code for w in found["/login.html"].warnings]
 
 
-def test_find_opens_at_most_twelve_at_the_same_time(make_client, site, seen, monkeypatch):
+def test_find_opens_only_the_best_results_and_all_at_once(make_client, site, seen, monkeypatch):
     monkeypatch.setattr(server, "OPEN_EACH_S", 0.5)
     call = make_client(FakeProvider([Hit(f"{site.url}/slow?{i}", "Ferry") for i in range(20)]))
     started = time.monotonic()
-    assert len(call("/find", **FIND).json()["results"]) == 10
+    assert len(call("/find", **FIND).json()["results"]) == server.OPEN_TOP
     assert time.monotonic() - started < 1.4
-    assert [c.problem for c in seen["found"]] == ["timeout"] * 12
+    assert [c.problem for c in seen["found"]] == ["timeout"] * server.OPEN_TOP
 
 
 def test_find_survives_slow_or_broken_ranking(make_client, site, monkeypatch):

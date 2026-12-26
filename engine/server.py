@@ -49,7 +49,7 @@ OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_WARNINGS = 10, 20
 SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
-OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
+OPEN_TOP, OPEN_EACH_S = 8, 4.0  # how many results /find opens, and for how long
 LEAD, GRACE_S = 3, 0.4  # once the most promising few are read, the rest get this long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
