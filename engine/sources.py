@@ -381,16 +381,26 @@ def absent_company(query: str, hits: Sequence[Hit]) -> str:
     return next((word for word in sorted(words, key=query.lower().index) if word not in labels), "") if not labels & set(words) else ""
 
 
-def is_own_site(url: str, query: str) -> bool:
-    """True if the site is named after what the question is about: "ferntower.org" for Fern Tower."""
-    labels = (urlsplit(url).hostname or "").lower().split(".")
+COMMON = frozenset("bridge tower house museum park building university national river mount lake palace temple station "
+                   "center centre royal great city state new saint space telescope observatory memorial".split())
+
+
+def is_own_site(url: str, query: str, title: str = "") -> bool:
+    """True if the site is named after what the question is about: "ferntower.org" for Fern Tower,
+    "fern.dorn.edu" at the institute that runs it, or a site with "Fern" in it that calls itself official."""
+    labels = (urlsplit(url).hostname or "").lower().removeprefix("www.").split(".")
+    special = {w for name in names(query) if " " in name for w in re.findall(r"[a-z0-9]{5,}", name.lower())} - COMMON
+    if len(labels) > 2 and labels[-1] in ("edu", "gov", "org") and labels[0] in special:
+        return True
+    if re.search(r"\bofficial (?:web)?\s?site\b", title, re.I) and any(word in labels[-2] for word in special if len(labels) > 1):
+        return True
     if len(labels) > 2 and labels[-2] in ("co", "org", "gov", "ac", "com"):
         labels.pop()
     site = re.sub(r"[^a-z0-9]", "", labels[-2]) if len(labels) > 1 else ""
     for name in names(query):
         subject = "".join(re.findall(r"[a-z0-9]+", name.lower()))
         if " " in name and subject and (
-            re.fullmatch(rf"(?:the)?{subject}(?:s|official)?", site) or len(site) >= 8 and subject.startswith(site)
+            re.fullmatch(rf"(?:the)?{subject}(?:s|official)?", site) or len(site) >= 7 and subject.startswith(site)
         ):
             return True
     return False
@@ -400,6 +410,8 @@ def _dates_event(hit: Hit, query: str) -> int:
     """How many of the asked words, such as "dedication", a result's text puts next to a year."""
     subject = {word.lower() for name in names(query) for word in name.split()}
     stems = {w[:6] for w in re.findall(r"[a-z]{5,}", query.lower())} - {w[:6] for w in subject} - {"histor", "nation", "missio", "offici"}
+    if BIRTH.search(query):
+        stems = {"born"}
     text = hit.snippet.lower()
     year = r"\b(?:1[5-9]|20)\d\d\b"
     return sum(bool(re.search(rf"{stem}.{{0,120}}{year}|{year}.{{0,160}}{stem}", text, re.S)) for stem in stems)
@@ -714,13 +726,19 @@ class WithSources:
                 if BIRTH.search(query) and (prize := await self._registers.prize_page(sure[0].url)):
                     return _keep(query, [*sure[:1], prize])
                 publishers = named_publishers(query)
-                asks = "?" in query and any(" " in name for name in names(query))  # a short lookup stays free and quick
-                if publishers or asks and ENCYCLOPEDIA_HOST in sure[0].url:
+                named = (  # a thing that may have a site of its own: not a person's birth, nor a season's table
+                    ENCYCLOPEDIA_HOST in sure[0].url and any(" " in name for name in names(query))
+                    and not BIRTH.search(query) and not seasons(query))
+                if publishers or named:
                     found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
-                    own = [hit for hit in found if _is_from(hit.url, publishers) or asks and is_own_site(hit.url, query)]
+                    own = [hit for hit in found if _is_from(hit.url, publishers) or named and is_own_site(hit.url, query, hit.title)]
                     if re.search(r"\b(?:year|when|date)\b", query, re.I):
                         own.sort(key=lambda hit: -_dates_event(hit, query))  # the page that says it, not just the first
-                    return _keep(query, [*sure, *own[:1]])
+                    if BIRTH.search(query):  # a page on the thing may not say when its namesake was born
+                        own = [hit for hit in own if _dates_event(hit, query)]
+                    own = {urlsplit(hit.url).hostname: hit for hit in reversed(own)}  # the best one of each site
+                    own = list(reversed(own.values()))
+                    return _keep(query, [*sure, *own[:2]])
                 return _keep(query, sure) and articles
             found, failure = await web
             if found and (company := absent_company(query, found)):

@@ -147,10 +147,10 @@ BRIDGE = {
 }
 
 
-def test_a_named_thing_leads_to_its_article_without_a_paid_search():
-    web = Web(Hit("https://a.test/", "A"))
+def test_a_named_thing_leads_to_its_article_and_its_own_site():
+    web = Web(Hit("https://a.test/", "A"), Hit("https://fernbridge.org/history", "History"))
     (hits,), _ = run(web, "Fern Bridge history", reply=wiki(BRIDGE))
-    assert [hit.url for hit in hits] == ["https://en.wikipedia.org/wiki/Fern_Bridge"] and web.asked == []
+    assert [hit.url for hit in hits] == ["https://en.wikipedia.org/wiki/Fern_Bridge", "https://fernbridge.org/history"]
 
 
 def test_a_description_leads_to_the_person_and_only_the_query_is_sent():

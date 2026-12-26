@@ -13,7 +13,6 @@ A focused slice adds its line numbers to the ID: "t-1f2e3d4c5b~0.7-9" is lines 0
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
@@ -23,7 +22,6 @@ from .models import Document, Slice
 from .rank import (
     CORE,
     EVENTS,
-    FIGURES,
     figures_score,
     is_named,
     line_scores,
@@ -831,7 +829,6 @@ def _security(slices: Sequence[Slice]) -> list[Slice]:
 
 # --- the outline ---
 
-MORE = int(os.environ.get("SECTION_CHARS") or 1500)  # the first slice is filled up to this size
 FEW, SOME = 4, 6  # slices listed for a long page, and for a short one
 CLOSE = 0.6  # a slice of a long page is listed if it scores this much of the best
 NEARBY = 12  # how many slices are searched for a text that belongs to a price table
@@ -874,27 +871,7 @@ def outline(
         first[0] = _with_next_best(first[0], ranked, query, tokens)
     if first and PRICE.search(first[0].text) and figures_score(first[0], query, page_title):
         first[0] = _with_base_price(first[0], ranked, query, tokens)
-    exact = first and (first[0].kind == "table" or PRICE.search(first[0].text) or FIGURES.search(f"{query} {page_title}")
-                      or NEWEST.search(query) or IN_VERSION.search(query))
-    return first if exact else _with_more(first, ranked, query, tokens)  # another figure would only confuse
-
-
-def _with_more(listed: list[Slice], ranked: Sequence[Scored], query: str, tokens: int) -> list[Slice]:
-    """The first slice, followed by the next best parts of the page while there is room."""
-    if not listed or not MORE or tokens <= LONG_PAGE or re.match(r"[st]-p\d", listed[0].slice_id):
-        return listed
-    parts, size = [listed[0]], len(listed[0].text)
-    taken = {part.partition("~")[0] for part in listed[0].slice_id.split("+")}
-    for found in ranked[:NEARBY]:
-        if found.item.slice_id in taken or found.score < CLOSE * ranked[0].score:
-            continue
-        part = focus(found.item, query, tokens, found.part)
-        if size + len(part.text) <= MORE and len(parts) + listed[0].slice_id.count("+") < MOST_PARTS:
-            parts.append(part)
-            taken.add(found.item.slice_id)
-            size += len(part.text)
-    rest = [item for item in listed[1:] if item.slice_id.partition("~")[0] not in taken]
-    return [_together(parts), *rest]
+    return first
 
 
 def _with_next_best(first: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:
