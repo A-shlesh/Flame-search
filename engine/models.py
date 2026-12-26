@@ -59,6 +59,7 @@ class Slice:
     title: str
     path: tuple[str, ...]  # headings from the top of the page down to this slice
     text: str  # source wording only
+    minor: bool = False  # probably not main content (sidebar, link list): ranked lower
 
     @property
     def content(self) -> str:
@@ -76,7 +77,7 @@ class Document:
     slices: tuple[Slice, ...]
     truncated: bool = False
     has_password_field: bool = False
-    hidden_text: str = ""  # text the page hides from people; kept for safety checks
+    hidden_text: str = ""  # hidden text and removed clutter; kept for safety checks
 
 
 @dataclass(frozen=True)
