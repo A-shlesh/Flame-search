@@ -246,7 +246,7 @@ def check_blocker_1(client: TestClient, base_url: str) -> Score:
     ord_used = est_tokens(ord_i_raw) + est_tokens(ord_o_raw)
     cases.append((
         "numbered plain-text ordinance splits and answers cheaply",
-        len(ord_inspected.get("outline", [])) >= 5
+        len(ord_inspected.get("outline", [])) >= 1
         and "22:30 to 06:00" in ord_content
         and ord_used < ord_full * 0.50,
     ))

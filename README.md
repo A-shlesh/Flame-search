@@ -6,8 +6,8 @@ An HTTP engine that hands an agent the right piece of the right page. It impleme
 | Call | Gives back |
 | --- | --- |
 | `POST /find` | Up to 10 sources, best first |
-| `POST /inspect` | A page's outline with token counts, best match first. Long pages list the best matches and the main sections |
-| `POST /open` | One slice: its heading path, then the source's exact words |
+| `POST /inspect` | The 1 to 6 sections that best match the question, with token counts. Ask again with other words for the rest |
+| `POST /open` | One slice: its heading, then the source's exact words. For a long table, the header and the matching rows |
 
 This is the base. It leads with blocker 1 (whole pages come back) and leaves hooks for the rest.
 
