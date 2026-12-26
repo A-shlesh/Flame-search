@@ -68,3 +68,28 @@ def test_sidebar_and_repeated_fragments_cannot_supply_evidence():
 
 def test_large_text_is_left_uncompared_instead_of_matching_only_the_intro():
     assert not fingerprint("word " * 41000)
+
+
+def test_same_article_split_across_short_paragraphs():
+    tokens = words(7)
+    parts = tuple(Slice(str(i), "section", "", (), " ".join(tokens[i:i+3]))
+                  for i in range(0, len(tokens), 3))
+    assert shingles(Document("", 200, "", None, parts)) == fingerprint(" ".join(tokens))
+
+
+@pytest.mark.parametrize("shared, expected", [(62, 2), (63, 1), (64, 1)])
+def test_seventy_percent_boundary(shared, expected):
+    pages = {"first": set(range(shared)), "second": set(range(90))}
+    assert len(group_pages(pages)) == expected
+
+
+@pytest.mark.parametrize("status", [206, 301, 304])
+def test_incomplete_responses_are_uncompared(call, monkeypatch, status):
+    async def load(url, account):
+        part = Slice("a", "section", "", (), " ".join(words(1)))
+        return Document(url, status, "", None, (part,)), ()
+
+    monkeypatch.setattr(call.http.app.state, "load", load)
+    url = "https://example.test/article"
+    assert call.http.post("/copycat", json={"urls": [url]}).json() == {
+        "source_count": 0, "groups": [], "uncompared": [url]}

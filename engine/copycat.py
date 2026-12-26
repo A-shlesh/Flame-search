@@ -21,11 +21,10 @@ def shingles(doc: Document) -> set[tuple[str, ...]]:
     spans = [part.text for part in doc.slices if not part.minor]
     if sum(map(len, spans)) > 200_000:
         return set()
-    groups = set()
-    for span in spans:
-        words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", span).casefold())
-        groups.update(zip(words, words[1:], words[2:], words[3:], words[4:]))
-    return groups
+    # Paragraph and section breaks vary between publishers of the same article.
+    body = " ".join(spans)
+    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", body).casefold())
+    return set(zip(words, words[1:], words[2:], words[3:], words[4:]))
 
 
 def group_pages(pages):
@@ -34,7 +33,7 @@ def group_pages(pages):
     for url in sorted(pages):
         words = pages[url]
         for group in groups:
-            if all(len(words & pages[other]) >= 0.7 * len(words | pages[other]) for other in group):
+            if all(10 * len(words & pages[other]) >= 7 * len(words | pages[other]) for other in group):
                 group.append(url)
                 break
         else:
@@ -56,7 +55,7 @@ async def _read(load, url):
             doc, warnings = await load(url, None)
     except (TimeoutError, EngineError):
         return None
-    if doc.status >= 400 or doc.truncated or not doc.complete or any(
+    if not 200 <= doc.status < 300 or doc.status == 206 or doc.truncated or not doc.complete or any(
         w.code in {"login_required", "not_found", "partial"} for w in warnings
     ):
         return None
