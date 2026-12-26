@@ -237,6 +237,8 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
 
     queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
+    if all(isinstance(result, EngineError) and result.code == "internal" for result in lists):
+        lists = await asyncio.gather(timed(query), return_exceptions=True)  # one more try
     hits = {}
     scores = {}
     for result in lists:
