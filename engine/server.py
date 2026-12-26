@@ -236,8 +236,8 @@ def create_app(
     async def find(call: FindIn) -> bytes:
         deadline = time.monotonic() + settings.time_budget_s
         age = call.freshness.max_age_days if call.freshness else None
-        context = QueryContext(call.query, call.role, age)
         account = call.login() if call.source else None  # only ever for the site it came with
+        context = QueryContext(call.query, call.role, age, private=account is not None)
         if not call.query.strip():
             hits = []
         elif call.source:

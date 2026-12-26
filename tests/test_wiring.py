@@ -230,6 +230,24 @@ def test_pages_opened_with_an_account_are_private(make_client, site, seen, monke
     assert not any(c.private for c in seen["found"])
 
 
+def test_a_search_with_an_account_is_private_as_a_whole(make_client, site, seen, monkeypatch):
+    async def site_search(*_):
+        return [Hit("http://10.0.0.1/", "other site")]
+
+    monkeypatch.setattr(server.search, "site_search", site_search)
+    account = dict(username="u", password="p", login_url="", cookie="")
+    source = {"search_url": site.url + "/results.html"}
+    call = make_client()
+    for fields, private in (
+        ({"account": account, "source": source}, True),
+        ({"source": source}, False),
+        ({"account": account}, False),  # open web: the account is not used
+    ):
+        call("/find", **FIND, **fields)
+        assert seen["context"].private is private
+        assert not any(c.private for c in seen["found"])
+
+
 # --- extras and hooks -------------------------------------------------------------------
 
 

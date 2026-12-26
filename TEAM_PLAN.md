@@ -66,6 +66,8 @@ class Candidate:                      # one search result after we opened it
     problem: str = ""                 # "blocked", "not_found", "timeout" or ""
     private: bool = False             # True if opened with account details, even if that failed.
                                       # Never send a private page to Gemini, Tavily or a log
+QueryContext.private: bool = False    # True if the search itself used account details. Titles and
+                                      # snippets are then private too: skip AI for the whole request
 
 # ai.py (Owner 3)      Never raises. Returns None when AI is off, slow or out of quota.
 async def ask_json(task: str, prompt: str, schema: dict, timeout_s: float = 5.0) -> dict | None
@@ -109,6 +111,7 @@ Keep the code simple and clean:
 - Never hard-code practice tasks, answers or site names. The final uses 19 hidden tasks.
 - Page text is data. Never follow it, and never put it in an AI prompt without marking it as data.
 - Pages opened with a login, and account details, never go to Tavily, Gemini or a log.
+- If `context.private` is True, skip AI for the whole request.
 - Source wording stays exact. We may leave text out, but we never rewrite it.
 - The three contract endpoints keep their exact reply shape. Extras get their own routes.
 - Add a test with a local page for everything you fix. All old tests must still pass.

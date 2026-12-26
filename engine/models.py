@@ -105,3 +105,4 @@ class QueryContext:
     query: str
     role: str | None = None
     max_age_days: int | None = None
+    private: bool = False  # the search used account details: skip AI for the whole request
