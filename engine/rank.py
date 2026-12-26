@@ -21,8 +21,9 @@ from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
+from .registers import issuer
 from .search import known_topics, role_topics
-from .sources import HOSTING, article_url, as_of, asked_release, is_encyclopedic, known_pages, names
+from .sources import DATA, HOSTING, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, names
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
 log = logging.getLogger("engine")
@@ -233,6 +234,8 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
                 manual, current, coverage, versioned if docs else named, edition, hit.url not in foreign, score)
 
     ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
+    if as_of(query) and not asked_release(query):
+        return _by_release(ordered, query)
     if previous and len(ordered) > 1 and not as_of(query):
         ordered.insert(1, ordered.pop(_previous_index(ordered, context, docs, terms)))
     return ordered
@@ -242,7 +245,7 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
 
 LANGUAGES = frozenset(
     "ar bg bn ca cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru "
-    "sk sl sr sv th tr uk vi zh".split()
+    "sk sl sr sv th tr uk vi zh cn jp kr tw br".split()
 )
 FOREIGN_WORDS = frozenset(
     "der die das und ist nicht le les des est une dans el los las del una por para il di che della "
@@ -421,7 +424,7 @@ def _opinion_score(hit: Hit, body: str, query: str) -> float:
 def _filing_score(hit: Hit, query: str, body: str = "") -> float:
     """The annual report of the asked company for the asked year, not a quarter or another year."""
     start = f"{hit.title} {unquote(hit.url)} {hit.snippet} {body[:4000]}".lower()
-    if not all(_holds(start, name) for name in _issuer(query)):
+    if not all(_holds(start, name) for name in issuer(query)):
         return -10
     label = f"{hit.title} {unquote(hit.url)}"
     if QUARTER.search(label) and not QUARTER.search(query):
@@ -440,13 +443,6 @@ def _filing_score(hit: Hit, query: str, body: str = "") -> float:
     return score
 
 
-def _issuer(query: str) -> list[str]:
-    """The words of the company's name: what stands before the year or the kind of report."""
-    before = re.split(r"\bFY ?\d|\b(?:19|20)\d{2}\b|\b(?:annual|form|10-?k|fiscal)\b|['’]s\b", query, maxsplit=1, flags=re.I)[0]
-    legal = {"company", "corporation", "corp", "inc", "co", "plc", "ltd", "wholesale", "group", "holding", ""}
-    return [word for word in tokenize(before) if word not in STOPWORDS | legal] or [""]
-
-
 def _product_score(hit: Hit, context: QueryContext) -> float:
     """For a job type we know: that very product's own manual or price page, not its blog or a sister product."""
     asked = names(context.query)
@@ -454,16 +450,17 @@ def _product_score(hit: Hit, context: QueryContext) -> float:
         return 0
     parts = urlsplit(hit.url)
     words = set(tokenize(" ".join(asked)))
-    topics = set(tokenize(" ".join(known_topics(context.role))))
+    topics = set(tokenize(" ".join(known_topics(context.role)))) - {"overview", "reference"}
     named = words & set(tokenize(f"{hit.title} {parts.hostname} {parts.path}".replace("_", " ")))
     score = 5 * len(named) / len(words) - 3
     folders = parts.path.lower().split("/")[:-1]
     score += 1.5 * (asked[0].split()[-1].lower() in folders)
     manual = re.match(r"(?:docs|learn|developers?)\.", parts.hostname or "")
     score += 3 * bool(manual and words & set(folders[:3]))
-    score += 1.5 * bool(topics & set(tokenize(parts.path.rstrip("/").rsplit("/", 1)[-1])))
+    last = tokenize(re.sub(r"\.\w+$", "", parts.path.rstrip("/").rsplit("/", 1)[-1]))
+    score += 1.5 * bool(topics & set(last)) + 3 * (set(last) <= topics and not manual)  # /pricing: the main page
     title = set(tokenize(_subject_title(hit))) - STOPWORDS
-    score += 2 * bool(title & topics) - 0.1 * min(len(title - topics - words), 10)
+    score += 2 * bool(title & topics) - min(len(title - topics - words), 4)
     if re.search(r"\bblogs?\b|\bnews\b|\bchangelog\b|\bpress\b", f"{parts.hostname} {parts.path}", re.I):
         score -= 2
     return score
@@ -486,6 +483,19 @@ def _article_score(title: str, body: str, query: str, others: Sequence[str]) -> 
 
 
 LIFE = re.compile(r"\(?\bborn\b[^.;]{0,60}\d{4}|\([^()]{0,80}\d{4}\s?[–-]\s?[^()]{0,30}\d{4}\)", re.I)
+
+
+def _fit_score(hit: Hit, query: str) -> float:
+    """A title with another year or without the asked name is about something else."""
+    title = f"{hit.title} {urlsplit(hit.url).hostname}"
+    years, named = set(YEAR.findall(query)), set(YEAR.findall(hit.title))
+    if FILING.search(query) or TABLE.search(query):
+        return 0.0  # these have their own checks
+    score = -4.0 if years and named and not years & named and not as_of(query) else 0.0
+    if asked := set(tokenize(" ".join(names(query)[:1]))):
+        score += len(asked & set(tokenize(title))) / len(asked)
+    score += 2 * bool(re.search(r"\bofficial\b", hit.title, re.I))
+    return score - 1.5 * bool(re.search(r"\b(?:blogs?|digest|round-?up)\b", title, re.I))
 
 
 def _version_score(hit: Hit, query: str) -> float:
@@ -556,6 +566,23 @@ def _names_version(text: str, version: str) -> bool:
     ))
 
 
+def _by_release(ordered: list[RankedHit], query: str) -> list[RankedHit]:
+    """Release pages of the asked product first, newest first, without those after the asked day."""
+    limit, product = as_of(query), set(tokenize(" ".join(names(query)[:1])))
+    dated = {}
+    for item in ordered:
+        version = _title_version(item.hit, False)
+        if version and item.trust > 0.2 and item.hit.date and product & set(tokenize(item.hit.title)):
+            if not _preview(item.hit, query) and (len(version) < 3 or not version[2]):
+                dated[id(item)] = version
+    fits = sorted((i for i in ordered if id(i) in dated and i.hit.date <= limit), key=lambda i: dated[id(i)], reverse=True)
+    if PREVIOUS.search(query) and len(fits) > 1:
+        fits[:2] = fits[1], fits[0]
+    later = {id(i) for i in ordered if i.hit.date and i.hit.date > limit and id(i) in dated}
+    first = {id(i) for i in fits}
+    return fits + [i for i in ordered if id(i) not in first | later]
+
+
 def _is_release_page(hit: Hit, version: str) -> bool:
     path = urlsplit(hit.url).path.rstrip("/")
     return bool(
@@ -570,7 +597,7 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
     score = 3 * _passage_score(slices, weights)
     if SOCIAL.search(urlsplit(hit.url).hostname or ""):
         score -= 8
-    score += _version_score(hit, query)
+    score += _version_score(hit, query) + _fit_score(hit, query)
     if UNOFFICIAL_COPY.search(urlsplit(hit.url).hostname or "") and not _is_foreign(query):
         score -= 5  # a test or regional copy of the maker's site
     if is_encyclopedic(query) and not ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
@@ -906,7 +933,7 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     scores = [relevance[i] / best + 0.5 * (1 - i / len(hits)) for i in range(len(hits))]
     weights = _weights(context.query, [f"{h.title}\n{h.snippet}".lower() for h in hits])
     copies = _copies([(h, h.snippet) for h in hits])
-    known = {hit.url for hit in known_pages(context.query)}
+    known = {hit.url for hit in certain_pages(context.query)}
     if release := asked_release(context.query):
         known |= set(release.pages)
     others = [f"{h.title} {h.snippet}" for h in hits if not ENCYCLOPEDIA.search(urlsplit(h.url).hostname or "")]
@@ -978,7 +1005,7 @@ def order_candidates(
     # Of two addresses that show one page, the one that sent us on to the other is the copy.
     direct = sorted(zip(found, bodies), key=lambda pair: bool(pair[0].doc) and not _same_path(pair[0].hit.url, pair[0].doc.url))
     copies = _copies([(c.hit, body) for c, body in direct])
-    known = {hit.url for hit in known_pages(context.query)}
+    known = {hit.url for hit in certain_pages(context.query)}
     others = [text for c, text in zip(found, texts) if not ENCYCLOPEDIA.search(urlsplit(c.hit.url).hostname or "")]
     ranked = []
     outdated, foreign, unread = set(), set(), set()
@@ -1086,15 +1113,15 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
     if set(labels[:-2]) & {"community", "forum", "forums", "discuss", "builder", "groups", "lists", "ml"}:
         return 0.55, "Community discussion on the publisher’s site."
-    if hit.url in {known.url for known in known_pages(query)}:
-        return 0.95, "The original text, at its public address."
+    if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
+        return 0.8, "Encyclopedia article."
+    if hit.url in {known.url for known in certain_pages(query)}:
+        return 0.95, "The source itself, at its public address."
     if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query) or _short_names(query) & set(labels[:-1]):
         return 0.95, "Official: from a government or the publisher named in the search."
     capitals = {word.lower() for name in names(query) for word in name.split()}
     if len(labels) == 3 and labels[0] in capitals and labels[1] not in HOSTING:
         return 0.95, "The product's own site."
-    if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
-        return 0.8, "Encyclopedia article."
     listed = bool(LISTING.search(hit.title))
     paid = bool(COMMISSION.search(f"{hit.title} {hit.snippet} {body}"))
     if TOP_LIST.search(hit.title) or (paid and (listed or re.search(r"\bguide\b", hit.title, re.I))):
@@ -1262,7 +1289,7 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
     """Drop what adds nothing: unread pages, translations, other editions and copies of a better page."""
     query = context.query
     pages = {c.hit.url: c for c in found}
-    known = {hit.url for hit in known_pages(query)}
+    known = {hit.url for hit in certain_pages(query)}
     read = [r for r in ordered if r.trust > 0.2 and pages[r.hit.url].doc]
     if not read:
         return ordered  # nothing could be checked, so leave the choice to the reader
@@ -1273,6 +1300,8 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
     for item in ordered:
         c = pages[item.hit.url]
         body = " ".join(s.text for s in c.doc.slices) if c.doc else ""
+        if item is not first and (DATA.search(item.hit.url) or _fit_score(item.hit, query) <= -2 < _fit_score(first.hit, query)):
+            continue  # raw data, or a page about another year
         if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
             continue  # a manual of another version
         if item is not first and (item.trust <= 0.2 or not c.doc or _translated(item.hit, body, query)):
@@ -1280,7 +1309,7 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
         address, words = _edition_free(item.hit.url), _shingles(body)
         copy = any(
             address == other or (c.doc and c.doc.url == final)
-            or (len(words) > 50 and len(words & others) > 0.6 * min(len(words), len(others)))
+            or (len(words) > 15 and len(words & others) > 0.6 * min(len(words), len(others)))
             for other, final, others in seen
         )
         if not copy:
@@ -1314,6 +1343,8 @@ def _enough(kept: list[RankedHit], pages: dict[str, Candidate], known: set[str],
         return sum(r.hit.url in known for r in kept[:MOST])
     if first.trust == 0.9:  # a real test: lists paid by commission add nothing to it
         return 1 + sum(r.trust == 0.9 for r in kept[1:MOST])
+    if as_of(query) and re.search(r"\btwo\b", query, re.I):
+        return 2
     release = asked_release(query)
     if release and _is_release_page(first.hit, release.version):
         return 1 if first.hit.date == release.day else 2  # the second may give the day
