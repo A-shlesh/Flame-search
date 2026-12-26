@@ -574,6 +574,14 @@ def test_filing_for_the_asked_period_beats_quarters_and_other_years():
     assert best_first(query, quarter, later, right)[0] == right.hit.url
 
 
+def test_quarterly_results_and_search_pages_lose_to_the_annual_report():
+    release = page("https://records.gov/q322_results.htm", "Larch Corp results", "Larch Corp 2022 balance sheet assets.")
+    search = page("https://larch.test/?q=2022+10-K", "Larch Corp 10-K 2022", "Larch Corp 10-K 2022 balance sheet assets.")
+    annual = page("https://records.gov/larch-20221231.htm", "larch-20221231", "Larch Corp annual report 2022.")
+    query = "Larch Corp FY2022 Form 10-K balance sheet assets December 31, 2022"
+    assert best_first(query, release, search, annual)[0] == annual.hit.url
+
+
 def test_unread_page_comes_after_a_readable_answer():
     slow = page("https://peaks.test/", "How tall is Mount Alder?", "Mount Alder height", problem="timeout")
     read = page("https://atlas.test/alder", "Mount Alder", "Mount Alder is 4,120 metres tall.")

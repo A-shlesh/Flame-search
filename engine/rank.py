@@ -404,7 +404,7 @@ SHOP = re.compile(r"\b(?:tickets?|tours?|shop|buy|book now|things|facts|top \d+|
 SOCIAL = re.compile(
     r"(?:^|\.)(?:facebook|instagram|threads|tiktok|twitter|x|youtube|pinterest|reddit|linkedin|quora)\.(?:com|net)$"
 )
-QUARTER = re.compile(r"10-?q(?![a-z])|\bquarter|(?<![a-z])[1-4]q|q[1-4](?!\d)", re.I)
+QUARTER = re.compile(r"10-?q(?![a-z])|\bquarter|(?<![a-z])[1-4]q|q[1-4](?:\d\d)?(?!\d)", re.I)
 
 
 def _opinion_score(hit: Hit, body: str, query: str) -> float:
@@ -475,6 +475,8 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
     score = 3 * _passage_score(slices, weights)
     if SOCIAL.search(urlsplit(hit.url).hostname or ""):
         score -= 8
+    if re.search(r"[?&](?:q|query|search)=", hit.url):
+        score -= 3  # a page of search results, not a source
     if CASE.search(query):
         return score + _opinion_score(hit, body, query)
     if limit := _as_of(query):
@@ -487,10 +489,11 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
             score += _table_year_score(hit, query) + _topic_score(hit, query)
         score -= 3 * bool(re.search(r"/talk:", hit.url, re.I))
     elif FACT.search(query):
-        score += (1.5 + _topic_score(hit, query)) * min(len(body) / 8000, 1)
+        birth = re.search(r"\bbirth|\bborn\b", query, re.I)  # about a person, not the named thing
+        score += (1.5 + (0 if birth else _topic_score(hit, query))) * min(len(body) / 8000, 1)
         score -= 2 * bool(SHOP.search(hit.title) and not SHOP.search(query))
         score += 3 * _value_score(body, query)
-        if re.search(r"\bbirth|\bborn\b", query, re.I):
+        if birth:
             score += bool(re.search(r"\bborn\b[^.]{0,60}\d{4}|\(\d{4}\s?[–-]\s?\d{4}\)", body))
     return score
 
