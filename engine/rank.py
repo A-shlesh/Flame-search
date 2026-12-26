@@ -805,7 +805,7 @@ ANSWERS = [  # what a question asks for, how a text that says it looks, and what
     (re.compile(r"\b(?:prices?|pricing|costs?|fees?|charges?|paid|plans?)\b", re.I),
      re.compile(r"[$€£¥]\s?\d"), 0.3),
 ]
-ARGUES = re.compile(r"\b(?:contends?|contended|argues?|argued|urges?|urged|submits?|asserts?|would have held)\b", re.I)
+ARGUES = re.compile(r"\b(?:contends?|contended|argues?|argued|urges?|urged|submits?|asserts?|would have held|the court(?:'s opinion)? (?:today|states))\b", re.I)
 NEAR = {  # an event and a year close to each other
     main: re.compile(rf"\b(?:{main}|{words.replace(' ', '|')})\b.{{0,60}}{YEARS}|{YEARS}.{{0,40}}\b{main}\b", re.I | re.S)
     for main, words in EVENTS.items()

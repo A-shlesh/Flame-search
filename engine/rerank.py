@@ -31,7 +31,9 @@ from .rank import (
     STOPWORDS,
     answer_score,
     figures_score,
+    is_named,
     line_scores,
+    named_columns,
     named_rows,
     slice_scores,
     tokenize,
@@ -230,9 +232,23 @@ NOTES = re.compile(
 )
 NEW_WORDS = 5
 # Taken off the score of side content, of text around a court's opinion, and of empty words.
+SIDEBAR = re.compile(
+    r"(?:recent|latest|related|more|other|popular|trending) (?:news|posts?|articles?|topics?|stories|entries|releases)"
+    r"|news|you may also like|table of contents|contents|share this.*", re.I
+)
 MINOR, SUMMARY, EMPTY = 0.6, 0.9, 9.0
 PRICED = 1.5  # added to a text on a pricing page that gives a price for each unit
+ROW = 0.8  # what a row named in the question counts at least, as part of the question it shares
+CELL = 0.4  # added to a table where both the row and the column are named
+NAMED = 0.4  # added to a section whose heading is part of the question
 LATER = 0.1  # taken off each further table of prices or limits: the main one comes early
+
+
+def is_sidebar(item: Slice) -> bool:
+    """True for a list of other pages, such as "Recent News"."""
+    if len(item.path) < 2 or not SIDEBAR.fullmatch(item.path[-1].strip()):
+        return False
+    return not set(tokenize(item.path[-1])) <= set(tokenize(item.path[0]))  # else a page of news
 
 
 def _says_nothing_new(item: Slice, page_title: str = "") -> bool:
@@ -262,6 +278,20 @@ OPINION = re.compile(r"\bopinion of the court\b", re.I)
 SEPARATE = re.compile(r"\b(?:dissenting|concurring|dissents?|concurrence)\b", re.I)
 
 
+JUDGE = re.compile(r"\bjustice\b.{0,60}\b(?:dissenting|concurring)\b", re.I)
+
+
+def _shares(texts: Sequence[str], query: str) -> list[float]:
+    """0 to 1: how much of the question the best sentence of each text shares."""
+    parts = [(n, piece) for n, text in enumerate(texts) for line in text.split("\n") for piece in pieces(line)]
+    scores = line_scores([piece for _, piece in parts], query)
+    top = max(scores, default=0) or 1
+    found = [0.0] * len(texts)
+    for (n, _), score in zip(parts, scores):
+        found[n] = max(found[n], score / top)
+    return found
+
+
 def _outside_opinion(slices: Sequence[Slice], query: str) -> list[bool]:
     """For a question about a court's opinion: which slices are a summary or a dissent.
 
@@ -275,10 +305,11 @@ def _outside_opinion(slices: Sequence[Slice], query: str) -> list[bool]:
     starts = starts or [i for i, text in enumerate(texts) if OPINION.search(text)]
     apart = False
     for i, item in enumerate(slices):
-        first_line = item.text.split("\n", 1)[0]
-        apart = apart or bool(starts and i > starts[0] and len(first_line) < 100 and SEPARATE.search(first_line))
+        lines = [line for line in item.text.split("\n") if len(line) < 100]
         named = any(SEPARATE.search(step) for step in item.path[1:])
-        outside[i] = apart or named or bool(starts) and i < starts[0]
+        begins = SEPARATE.search(item.text.split("\n", 1)[0][:100])
+        outside[i] = apart or named or bool(begins) or bool(starts) and i < starts[0]
+        apart = apart or any(JUDGE.search(line) for line in lines) and (not starts or i > starts[0])
     return outside
 
 
@@ -308,9 +339,15 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
             readings = reader.score(query, [text for _, text in read], deadline)
         except Exception as exc:
             log.error("Reranking failed: %s", type(exc).__name__)
+    shares = _shares([text for _, text in read], query)
     parts: dict[int, tuple[float, str]] = {}  # the best part of each slice and its worth
     for number, (i, text) in enumerate(read):
-        worth = answer_score(text, asked)
+        rows = slices[i].kind == "table" and named_rows(text.split("\n")[1:], asked)
+        told = answer_score(text, asked)
+        worth = told + max(shares[number], ROW * bool(rows))
+        worth += ROW * (bool(rows) and told > 0)  # such as "Opened | 30 June 1894"
+        if rows and named_columns(text.split("\n")[1], asked):
+            worth += CELL
         if number < len(readings):
             worth += 1 / (1 + math.exp(-readings[number] / 3))
         if i not in parts or worth > parts[i][0]:
@@ -321,6 +358,10 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
     figures = [figures_score(item, asked, page_title) for item in slices]
     priced = re.search(r"\bpricing\b", page_title, re.I) and max(figures, default=0) < MAIN_TABLE
     whole = re.search(r"\bfinal standings\b|\boverall\b|\ball rounds\b", asked, re.I)
+    # Examples give way to the real prices and limits, unless only they name a price.
+    noted = FIGURES.search(f"{asked} {page_title}") and (not priced or any(
+        UNIT_PRICE.search(item.text) for item in slices if not any(map(NOTES.fullmatch, item.path[1:]))
+    ))
     tables = 0
     for i, item in enumerate(slices):
         if figures[i] and (figures[i] >= MAIN_TABLE or max(figures) < MAIN_TABLE):
@@ -333,9 +374,12 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
         first_line = item.text.split("\n", 1)[0]
         if whole and any(map(PARTIAL.search, item.path)) and "final" not in first_line.lower():
             scores[i] -= SUMMARY
-        if FIGURES.search(f"{asked} {page_title}") and any(NOTES.fullmatch(step) for step in item.path[1:]):
+        if noted and any(NOTES.fullmatch(step) for step in item.path[1:]):
             scores[i] -= SUMMARY
-        scores[i] -= MINOR * item.minor + SUMMARY * outside[i]
+        aside = item.minor or is_sidebar(item)
+        scores[i] -= MINOR * aside + SUMMARY * outside[i]
+        if len(item.path) > 1 and len(item.path[-1].split()) > 1 and is_named(item.path[-1], asked):
+            scores[i] += NAMED
         scores[i] -= EMPTY * _says_nothing_new(item, page_title)
     order = sorted(order, key=lambda i: -scores[i])
     return [Scored(scores[i], slices[i], parts[i][1] if i in parts else "") for i in order]

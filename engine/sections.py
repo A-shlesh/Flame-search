@@ -7,7 +7,8 @@
 
 Site headers move to hidden_text, a short page becomes one section, and tiny neighbours are joined.
 A joined slice keeps the ID of its first part, so /open can rebuild it after a restart.
-A focused slice adds its line numbers to the ID: "t-1f2e3d4c5b~0.7-9" is lines 0, 7, 8 and 9.
+A focused slice adds its line numbers to the ID: "t-1f2e3d4c5b~0.7-9" is lines 0, 7, 8 and 9,
+"s-1f2e3d4c5b~4:0-1" the first two sentences of line 4, and "+" stands between slices opened as one.
 """
 
 from __future__ import annotations
@@ -16,10 +17,26 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
-from .extract import DATE, NOTICE, SLICE_CHARS, YEAR, count_tokens, parse_date
+from .extract import DATE, NOTICE, SLICE_CHARS, YEAR, count_tokens, parse_date, sentence_ends
 from .models import Document, Slice
-from .rank import CORE, EVENTS, NEAR, PRICE, SAME, YEARS, figures_score, is_named, line_scores, named_columns, named_rows, tokenize
-from .rerank import LINK_LISTS, Scored, pieces
+from .rank import (
+    CORE,
+    EVENTS,
+    figures_score,
+    is_named,
+    line_scores,
+    MAIN_TABLE,
+    named_columns,
+    named_rows,
+    NEAR,
+    PRICE,
+    SAME,
+    STOPWORDS,
+    tokenize,
+    UNIT_PRICE,
+    YEARS,
+)
+from .rerank import LINK_LISTS, Scored, is_sidebar, pieces
 
 SHORT_PAGE = 600  # tokens
 TINY = 80  # tokens
@@ -185,6 +202,10 @@ def find(doc: Document, slice_id: str) -> Slice | None:
     item = next((item for item in whole_tables(slices[: len(slices) - len(doc.slices)])
                  if item.slice_id == base), None)
     lines = item.text.split("\n") if item else []
+    if sentences := re.fullmatch(r"(\d{1,7}):(\d{1,5})-(\d{1,5})", places):
+        line, first, last = map(int, sentences.groups())
+        fits = line < len(lines) and first <= last < len(_sentences(lines[line]))
+        return _part_of_line(item, line, first, last) if fits else None
     chosen = _read_places(places, len(lines))
     return _part(item, lines, chosen) if item and chosen else None
 
@@ -193,6 +214,17 @@ def _part(item: Slice, lines: list[str], chosen: Iterable[int]) -> Slice:
     chosen = sorted(chosen)
     text = "\n".join(lines[number] for number in chosen)
     return replace(item, slice_id=f"{item.slice_id}~{_write_places(chosen)}", text=text)
+
+
+def _sentences(line: str) -> list[str]:
+    ends = [0, *sentence_ends(line), len(line)]
+    return [line[a:b].strip() for a, b in zip(ends, ends[1:]) if line[a:b].strip()]
+
+
+def _part_of_line(item: Slice, line: int, first: int, last: int) -> Slice:
+    """Some sentences of one long paragraph, such as "s-1f2e3d4c5b~4:0-1"."""
+    text = " ".join(_sentences(item.text.split("\n")[line])[first : last + 1])
+    return replace(item, slice_id=f"{item.slice_id}~{line}:{first}-{last}", text=text)
 
 
 def _write_places(numbers: list[int]) -> str:
@@ -287,7 +319,9 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
     Trial versions and those after an "as of" date don't count, nor patches if the question is
     about the first release of a series.
     """
-    if not NEWEST.search(query):
+    plain = re.sub(DATE, " ", query)
+    named = VERSION.search(plain) if re.search(r"\breleased?\b", query, re.I) else None
+    if not NEWEST.search(query) and not named:
         return []
     asked = re.search(rf"\bas of {DATE}", query, re.I)
     limit = parse_date(asked.group(1)) if asked else None
@@ -295,6 +329,8 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
     found: dict[tuple[int, ...], tuple[Slice, int | None]] = {}
     supported = set()  # versions marked as long-term support
     for item in slices:
+        if is_sidebar(item):
+            continue
         heading = item.path[-1] if item.path else ""
         lines = item.text.split("\n")
         columns = _cells(lines[0]) if item.kind == "table" else []
@@ -302,7 +338,7 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
             if len(line) > DATED_LINE or TRIAL.search(line):
                 continue
             version = VERSION.search(re.sub(DATE, " ", line))
-            told = re.search(r"\brelease", line, re.I) or len(line) < 30 and re.search(r"\breleased\b", heading, re.I)
+            told = re.search(r"\brelease", line, re.I) or len(line) < 30 and re.search(r"\breleas", heading, re.I)
             if not version and told and not TRIAL.search(heading):
                 version = VERSION.search(re.sub(DATE, " ", heading))
             day = _release_day(line, columns)
@@ -311,7 +347,11 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
             parts = tuple(int(part or 0) for part in version.groups())
             if major and parts[0] != int(major.group(1)) or FIRST.search(query) and parts[2]:
                 continue
-            found.setdefault(parts, (item, number))
+            if named and tuple(map(str, parts))[: named.lastindex] != named.groups()[: named.lastindex]:
+                continue
+            known = found.setdefault(parts, (item, number))
+            if known[1] is number is None and len(item.text) > len(known[0].text):
+                found[parts] = item, number  # the text under a heading, not a menu
             if re.search(r"\bLTS\b", f"{heading} {line}"):
                 supported.add(parts)
     if supported and re.search(r"\bLTS\b", query):
@@ -403,13 +443,14 @@ FACT = re.compile(
     r"|dedicat\w+|launch\w*|prize|laureate|inventor)\b", re.I)
 SAYS = {  # what a question asks for: how a sentence says it
     re.compile(r"\bnamesake|\bnamed\b", re.I): re.compile(r"\bnamed (?:\w+ )?(?:after|for|in)\b|\bin hono(?:u)?r of\b", re.I),
-    re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"\bdesign(?:ed|s|er)?\b", re.I),
+    re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"\bdesigned (?:by|the)\b|\bdesigner\b|\barchitect\b", re.I),
     re.compile(r"\bprize|\blaureate", re.I): re.compile(r"\bprizes?\b.{0,80}\b(?:19|20)\d\d\b|\b(?:19|20)\d\d\b.{0,80}\bprizes?\b", re.I),
 }
 TOP = 8  # how many slices the head of an article takes
 TOPIC = re.compile(r"\b(?:names?|naming|etymology|opening|dedication|launch|design)\b", re.I)
 HATNOTE = re.compile(r"this (?:article|page) |for (?:other|the) |in this ", re.I)
 LONG_LINE = 1000  # characters
+LEAD = 700  # characters of the first paragraph
 
 
 def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
@@ -429,8 +470,17 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
             break
     wanted = [NEAR[event] for event in EVENTS if event in asked]
     wanted += [says for asks, says in SAYS.items() if asks.search(query)]
+    formal = re.search(r"\bofficial|\bdate\b", query, re.I)
     for says in wanted:
         text = "\n".join(part.text for part in found)
+        if formal and says in NEAR.values() and "official" not in text.lower():
+            exact = [re.compile(rf"^(?=.*{more})(?=.*(?:{says.pattern}))", re.I | re.S)
+                     for more in (r"\bofficially\b", DATE)]  # a whole date beats a year
+            if not re.search(DATE, text) and (
+                part := _sentence(slices, query, exact[0]) or _sentence(slices, query, exact[1])
+            ):
+                found.append(part)
+                continue
         if not says.search(text) and (part := _sentence(slices, query, says)):
             found.append(part)
     return [_together(found[:MOST_PARTS])]
@@ -458,28 +508,68 @@ def _lead(slices: Sequence[Slice], page_title: str) -> Slice | None:
             if len(line) < 60 or not subject & set(tokenize(line[:40])) or HATNOTE.match(line):
                 continue
             if re.search(r"\b(?:is|was|are|were) (?:an?|the|one)\b", line[:500]):
-                more = len(line) < 160 and number + 1 < len(lines) and 60 < len(lines[number + 1]) < LONG_LINE
-                return _part(item, lines, range(number, number + 1 + more))
+                sentences = _sentences(line)
+                last = 0
+                while last + 1 < len(sentences) and len(" ".join(sentences[: last + 2])) <= LEAD:
+                    last += 1
+                return _part_of_line(item, number, 0, last)
     return None
 
 
 def _sentence(slices: Sequence[Slice], query: str, says: re.Pattern) -> Slice | None:
-    """The paragraph that says what is asked for and shares most with the question."""
+    """The sentence that says what is asked for and shares most with the question."""
     places = [
-        (item, number, line)
+        (item, line, number, sentence)
         for item in slices
-        if item.kind == "section" and not any(LINK_LISTS.match(step) for step in item.path[1:])
-        for number, line in enumerate(item.text.split("\n"))
-        if 40 < len(line) <= LONG_LINE and says.search(line)
+        if item.kind == "section" and not is_sidebar(item)
+        and not any(LINK_LISTS.match(step) for step in item.path[1:])
+        for line, text in enumerate(item.text.split("\n"))
+        for number, sentence in enumerate(_sentences(text) if len(text) > 40 else ())
+        if len(sentence) <= LONG_LINE and says.search(sentence)
     ]
     if not places:
         return None
-    scores = line_scores([line for _, _, line in places], query)
+    scores = line_scores([sentence for *_, sentence in places], query)
     best = max(scores)
-    for n, (item, _, _) in enumerate(places):  # a section such as "Naming" or "Opening" is about it
-        scores[n] += best * bool(item.path and TOPIC.search(item.path[-1]) and says.search(places[n][2]))
-    item, number, _ = places[max(range(len(places)), key=lambda n: (scores[n], -n))]
-    return _part(item, item.text.split("\n"), [number])
+    for n, (item, *_) in enumerate(places):  # a section such as "Naming" or "Opening" is about it
+        scores[n] += best * bool(item.path and TOPIC.search(item.path[-1]))
+    item, line, number, sentence = places[max(range(len(places)), key=lambda n: (scores[n], -n))]
+    unclear = number > 0 and re.match(r"(?:it|he|she|this|they|these|the name)\b", sentence, re.I)
+    return _part_of_line(item, line, number - bool(unclear), number)
+
+
+# --- what a version changed ---
+
+IN_VERSION = re.compile(
+    r"\b(?:start(?:ing|s) (?:with|in|from)|since|from|in|by|requires?|until|as of|with) [A-Z][\w+#.]* v?\d+\.\d+", re.I)
+
+
+def _by_version(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """For a question about versions: the sentences that say what holds from which one."""
+    if not re.search(r"\bversions?\b", query, re.I) or VERSION.search(query):
+        return []
+    found: list[Slice] = []
+    left = list(slices)
+    while len(found) < 3 and (part := _sentence(left, query, IN_VERSION)):
+        found.append(part)
+        base = part.slice_id.partition("~")[0]
+        left = [_without(item, part.text) if item.slice_id == base else item for item in left]
+    order = {item.slice_id: n for n, item in enumerate(slices)}
+    found.sort(key=lambda part: order[part.slice_id.partition("~")[0]])
+    whole: list[Slice] = []
+    for part in found:
+        whole.append(part)
+        base, _, place = part.slice_id.partition("~")
+        lines = slices[order[base]].text.split("\n")
+        after = int(place.partition(":")[0]) + 1
+        if part.text.endswith(":") and after < len(lines) and len(lines[after]) < 200:
+            whole.append(_part(slices[order[base]], lines, [after]))  # what it introduces
+    return [_together(whole)] if len(found) > 1 else []
+
+
+def _without(item: Slice, text: str) -> Slice:
+    """A slice with some of its text blanked out, so that it is not found twice."""
+    return replace(item, text=item.text.replace(text, "x" * len(text)))
 
 
 # --- a section the question names ---
@@ -496,6 +586,137 @@ def _named_section(ranked: Sequence[Scored], slices: Sequence[Slice], query: str
         parts.append(following)
     fits = best in parts and sum(len(part.text) for part in parts) <= LONGEST + 300
     return [_together(parts)] if 1 < len(parts) <= MOST_PARTS and fits else []
+
+
+# --- a product, asked about in general ---
+
+GENERAL = set("launch production readiness review overview paid plan pricing price limit quota security docs documentation".split())
+LIMITS = {  # the limits a program meets first
+    "memory": re.compile(r"\bmemory\b", re.I),
+    "time": re.compile(r"\btime-?outs?\b|\bduration\b|\bmaximum time\b|\bcpu time\b", re.I),
+    "processor": re.compile(r"\bv?cpus?\b(?! time)", re.I),
+    "concurrency": re.compile(r"\bconcurren", re.I),
+}
+APART = re.compile(r"\b(?:isolat\w+|sandbox\w*|separate\w*|own)\b", re.I)
+WHOSE = re.compile(r"\b(?:tenants?|customers?|accounts?|process|memory|workloads?|functions?|containers?|virtual machines?|microvms?)\b", re.I)
+PATCH = re.compile(r"\b(?:patch\w*|security updates?|security fix\w*)\b", re.I)
+PACE = re.compile(r"\b(?:hours?|days?|weekly|automatic\w*|within|regular\w*|continuous\w*)\b", re.I)
+FREE = re.compile(r"\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,40}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
+
+
+def _overview(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
+    """What a page on prices, limits or security tells about a product, if nothing more was asked."""
+    title = set(tokenize(page_title)) | {word for item in slices[:3] for word in tokenize(" ".join(item.path[:1]))}
+    review = bool(re.search(r"\breview\b", query, re.I))
+    if not slices or len(set(tokenize(query)) - title - GENERAL - STOPWORDS) > review:
+        return []
+    if re.search(r"\bpric(?:e|es|ing)\b", page_title, re.I):
+        table = next((item for item in slices if figures_score(item, query, page_title) >= MAIN_TABLE), None)
+        found = _own_table(table, slices, query) if table else _prices(slices)
+    elif re.search(r"\b(?:limits?|limitations|quotas?)\b", page_title, re.I):
+        figures = (item for item in slices if item.kind == "table" and figures_score(item, query, page_title))
+        found = _limits(slices) or [_figures(item, query, LONG_PAGE + 1) for item in figures][:1]
+    elif re.search(r"\bsecur\w+", page_title, re.I):
+        found = _security(slices)
+    else:
+        found = _limits(slices) if review else []
+    return [_together(found[:MOST_PARTS])] if found else []
+
+
+def _own_table(table: Slice, slices: Sequence[Slice], query: str) -> list[Slice]:
+    """The product's own price table, after the line that gives the price of the plan itself."""
+    for item in slices:
+        for number, line in enumerate(item.text.split("\n") if item.kind == "section" else ()):
+            if BASE_PRICE.search(line) and len(line) <= SMALL_SECTION and not is_sidebar(item):
+                return [_part(item, item.text.split("\n"), [number]), _figures(table, query, LONG_PAGE + 1)]
+    return [_figures(table, query, LONG_PAGE + 1)]
+
+
+EACH = re.compile(r"([$€£¥]\s?\d[\d.,]*)\s*(?:usd\s*)?(?:/|per|for every)\s*\w", re.I)
+
+
+def _prices(slices: Sequence[Slice]) -> list[Slice]:
+    """The free amounts and the first unit prices, on a page that has no table of them."""
+    free: list[Slice] = []
+    prices: list[Slice] = []
+    known: set[str] = set()
+    for item in slices:
+        lines = item.text.split("\n")
+        for number, line in enumerate(lines):
+            if len(line) > LONG_LINE:
+                continue
+            price = None
+            after = next((n for n in (number + 1, number + 2) if n < len(lines) and PRICE.match(lines[n])), 0)
+            if after and re.search(r"\(?per [\w -]+\)?$", line) and len(prices) < 4:
+                label = line.lower()
+                if label not in known:
+                    prices.append(_part(item, lines, range(number, after + 1)))
+            elif (price := EACH.search(line)) and len(prices) < 4:
+                label = price.group(1)
+                if label not in known:
+                    prices.append(_part(item, lines, [number]))
+            elif FREE.search(line) and len(free) < 3:
+                label = line.lower()
+                if label not in known:
+                    free.append(_part(item, lines, [number]))
+            else:
+                continue
+            known.add(label)
+    found, size = [], 0
+    for part in (*free, *prices):
+        size += len(part.text)
+        if size <= LONGEST:
+            found.append(part)
+    return found if prices else []
+
+
+def _limits(slices: Sequence[Slice]) -> list[Slice]:
+    """The rows on memory, time, processor and concurrency, wherever they stand on the page."""
+    best: dict[str, tuple[int, Slice, int]] = {}
+    for item in slices:
+        lines = item.text.split("\n") if item.kind == "table" else []
+        for number, line in enumerate(lines[1:], 1):
+            cells = _cells(line)
+            named = " ".join(cells[:2] if len(cells) > 3 else cells[:1])
+            for kind, says in LIMITS.items():  # the shortest name is the most general one
+                if says.search(named) and re.search(r"\d", line) and (
+                    kind not in best or len(named.split()) < best[kind][0]
+                ):
+                    best[kind] = len(named.split()), item, number
+    rows: dict[str, tuple[Slice, set[int]]] = {}
+    for _, item, number in best.values():
+        rows.setdefault(item.slice_id, (item, {0}))[1].add(number)
+    if len(best) < 2:
+        return []
+    if len(rows) == 1 and len(next(iter(rows.values()))[0].text) <= FIGURES_TABLE:
+        return [next(iter(rows.values()))[0]]  # one table says it all
+    return [_part(item, item.text.split("\n"), numbers) for item, numbers in rows.values()]
+
+
+def _weight(sentence: str, first: re.Pattern, second: re.Pattern) -> int:
+    """How much a sentence tells: more words of both kinds, about the product itself."""
+    text = sentence.lower()
+    told = len(set(first.findall(text))) + len(set(second.findall(text)))
+    return told + 2 * bool(re.search(r"\b(?:we|our|us)\b", text)) + 2 * bool(re.search(r"\bhours?\b", text))
+
+
+def _security(slices: Sequence[Slice]) -> list[Slice]:
+    """How customers are kept apart, and how fast fixes are applied."""
+    found = []
+    for first, second in ((APART, WHOSE), (PATCH, PACE)):
+        places = [
+            (_weight(sentence, first, second), item, line, number)
+            for item in slices
+            if item.kind == "section" and not item.minor
+            for line, text in enumerate(item.text.split("\n"))
+            for number, sentence in enumerate(_sentences(text) if len(text) > 40 else ())
+            if first.search(sentence) and second.search(sentence) and len(sentence) <= LONG_LINE
+        ]
+        if places:
+            _, item, line, number = max(places, key=lambda place: place[0])
+            last = min(number + 1, len(_sentences(item.text.split("\n")[line])) - 1)
+            found.append(_part_of_line(item, line, number, last))
+    return found
 
 
 # --- the outline ---
@@ -524,7 +745,9 @@ def outline(
     first = (
         _release_slices(slices, query)
         or _definition(slices, query)
+        or _overview(slices, query, page_title)
         or _facts(slices, query, page_title)
+        or _by_version(slices, query)
         or _named_section(ranked, slices, query)
     )
     special = bool(first)
