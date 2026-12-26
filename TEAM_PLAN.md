@@ -350,9 +350,9 @@ are no practice runs before that. Until then, test with the arena and the local 
 | When | What |
 | --- | --- |
 | 26 Dec, 13:15 | Phase 0 merged. Everyone pulls `main` |
-| 16:00 | Phase 1 merged. A small test arena works |
+| 16:00 | Phase 1 merged. A small test arena works. Self-test 1 on the public tasks |
 | After 18:00 | Team pass arrives. Practice run 1 straight away, to check site search |
-| 20:00 | Phase 2 merged. Practice runs 2 to 8 |
+| 20:00 | Phase 2 merged. Self-test 2, then practice runs 2 to 8 |
 | 00:00 | Extras merged. **No new features after this** |
 | 00:00 to 03:00 | Fix failures. Practice runs 9 to 16 |
 | 03:00 to 06:00 | Final run once two practice runs in a row look good. Record the video |
@@ -372,6 +372,20 @@ closes. Keep 4 practice runs spare. Take turns sleeping.
    `requirements.txt`.
 
 After every practice run, write one line in the group chat: score, what failed, who fixes it.
+
+## Self-test on the public tasks
+
+The [benchmark guide](https://hack.produck.dev/flame/benchmark/) shows 8 public tasks. We can try them
+ourselves without the team pass. There is no official score, and it doesn't use up a practice run.
+
+Owner 1 does this after everyone's Phase 1 is merged, and again after Phase 2:
+1. Start the engine from `main` and try each task using only `/find`, `/inspect` and `/open`.
+2. Some tasks may need test sites that only exist during an official run. Mark those "can't test yet"
+   and cover the same problem in the arena with a new story.
+3. Note for each task: right or wrong, tokens read, seconds taken, and what went wrong.
+4. Send each problem to the owner of that blocker.
+
+Fix the general problem, never the one task. No task names, answers or site names go in the code.
 
 ## Judging and the video
 
