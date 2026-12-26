@@ -53,6 +53,22 @@ PAGES: dict[str, str] = {
         "<p>Swim caps are optional. Children under 8 must be accompanied by an adult.</p>"
         "</body></html>"
     ),
+    "/bike-policy": (
+        "<html><head><title>City Bike Rules</title></head><body>"
+        "<h1>City Bike Rules</h1>"
+        "<p>Members can pause a rental for up to 15 minutes at no charge.</p>"
+        "<p>Electric bikes are not permitted on pedestrian bridges.</p>"
+        "<p>Lost key fobs incur a replacement fee of $14.</p>"
+        "<p>According to a local flyer, winter passes include unlimited rides.</p>"
+        "</body></html>"
+    ),
+    "/court-note": (
+        "<html><head><title>Small Claims Summary</title></head><body>"
+        "<h1>Small Claims Summary</h1>"
+        "<p>The landlord argued that the storage fee could be kept for 60 days.</p>"
+        "<p>The court held that the security deposit must be returned within 21 days.</p>"
+        "</body></html>"
+    ),
 }
 
 
@@ -139,10 +155,65 @@ def _check_blocker_3(client: TestClient, base_url: str) -> tuple[int, int, list[
     return passed, len(cases), failures
 
 
+def _verify(client: TestClient, url: str, claim: str) -> dict:
+    return client.post("/verify", json={"url": url, "claim": claim}).json()
+
+
+def _check_blocker_2(client: TestClient, base_url: str) -> tuple[int, int, list[str]]:
+    bike = base_url + "/bike-policy"
+    court = base_url + "/court-note"
+    cases: list[tuple[str, bool]] = []
+
+    res = _verify(client, bike, "Lost key fobs incur a replacement fee of $14.")
+    cases.append((
+        "supported claim returns exact quote and link",
+        res["verdict"] == "supported"
+        and res["quote"] == "Lost key fobs incur a replacement fee of $14."
+        and "#:~:text=" in (res["link"] or ""),
+    ))
+
+    res = _verify(client, bike, "Members can pause a rental for 15 minutes at no charge.")
+    cases.append((
+        "dropped 'up to' is not supported",
+        res["verdict"] == "not_found" and "up to" in res["reason"].lower(),
+    ))
+
+    res = _verify(client, bike, "Electric bikes are permitted on pedestrian bridges.")
+    cases.append((
+        "negation flip is contradicted",
+        res["verdict"] == "contradicted" and "not permitted" in (res["quote"] or ""),
+    ))
+
+    res = _verify(client, bike, "Lost key fobs incur a replacement fee of $30.")
+    cases.append((
+        "changed number is contradicted",
+        res["verdict"] == "contradicted" and "$14" in (res["quote"] or ""),
+    ))
+
+    res = _verify(client, bike, "Winter passes include unlimited rides.")
+    cases.append((
+        "second-hand claim is not supported",
+        res["verdict"] == "not_found",
+    ))
+
+    arg_res = _verify(client, court, "The storage fee could be kept for 60 days.")
+    hold_res = _verify(client, court, "The security deposit must be returned within 21 days.")
+    cases.append((
+        "court holding distinguished from party argument",
+        arg_res["verdict"] == "not_found"
+        and hold_res["verdict"] == "supported"
+        and "court held" in (hold_res["quote"] or "").lower(),
+    ))
+
+    passed = sum(1 for _, ok in cases if ok)
+    failures = [name for name, ok in cases if not ok]
+    return passed, len(cases), failures
+
+
 # --- runner ---
 
 
-def run_arena() -> tuple[int, int, list[str]]:
+def run_arena() -> dict[str, tuple[int, int, list[str]]]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ArenaHandler)
     port = server.server_port
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
@@ -152,7 +223,10 @@ def run_arena() -> tuple[int, int, list[str]]:
         fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", port)}))
         app = create_app(Settings(), fetcher=fetcher)
         with TestClient(app) as client:
-            return _check_blocker_3(client, base_url)
+            return {
+                "Blocker 2 (link doesn't back the claim)": _check_blocker_2(client, base_url),
+                "Blocker 3 (pages give orders)": _check_blocker_3(client, base_url),
+            }
     finally:
         server.shutdown()
         server.server_close()
@@ -160,11 +234,14 @@ def run_arena() -> tuple[int, int, list[str]]:
 
 
 def main() -> int:
-    passed, total, failures = run_arena()
-    print(f"Blocker 3 (pages give orders): {passed}/{total}")
-    for name in failures:
-        print(f"  FAIL: {name}")
-    return 0 if passed == total else 1
+    scores = run_arena()
+    all_passed = True
+    for label, (passed, total, failures) in scores.items():
+        print(f"{label}: {passed}/{total}")
+        for name in failures:
+            print(f"  FAIL: {name}")
+        all_passed = all_passed and passed == total
+    return 0 if all_passed else 1
 
 
 if __name__ == "__main__":

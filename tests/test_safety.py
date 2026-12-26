@@ -188,5 +188,5 @@ def test_other_warnings_are_preserved():
 
 
 def test_arena_blocker_3_passes():
-    passed, total, failures = run_arena()
+    passed, total, failures = run_arena()["Blocker 3 (pages give orders)"]
     assert passed == total, f"Arena failures: {failures}"
