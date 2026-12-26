@@ -8,3 +8,4 @@ pypdfium2
 playwright>=1.48
 onnxruntime
 numpy
+mcp>=1.12,<2

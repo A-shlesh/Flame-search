@@ -1,5 +1,19 @@
 # Search engine for agents
 
+### Use the engine from Claude Code or Codex
+
+From the repository root, install the MCP dependency with `.venv/bin/pip install -r requirements.in`
+and leave `.venv/bin/python -m engine --port 8787` running in a separate terminal.
+Run the registration command for your client from the repository root:
+
+```bash
+claude mcp add --transport stdio agent-search -- "$PWD/.venv/bin/python" -m engine.mcp_server
+codex mcp add agent-search -- "$PWD/.venv/bin/python" -m engine.mcp_server
+```
+
+Start the client in this repository. Use `find` to search, `inspect` to get a page's slice IDs,
+`open` to read a slice, and `verify` to check a claim against a page.
+
 An HTTP engine that hands an agent the right piece of the right page. It implements the
 [`agent-search/1` contract](https://hack.produck.dev/flame/benchmark/#contract):
 
