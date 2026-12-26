@@ -76,12 +76,53 @@ def bm25(query: str, texts: Sequence[str]) -> list[float]:
     return scores
 
 
+DATE_WORDS = frozenset(
+    "january february march april may june july august september october november december".split()
+)
+
+
+def _is_date_word(word: str) -> bool:
+    return word in DATE_WORDS or bool(re.fullmatch(r"\d\d?|(?:19|20)\d\d", word))
+
+
+def _name_words(text: str) -> set[str]:
+    """Words to compare names by, with "inventories" and "inventory" as one."""
+    words = set(tokenize(text)) - STOPWORDS
+    return {word[:-2] + "y" if word.endswith("ie") else word for word in words}
+
+
+def table_score(item: Slice, query: str) -> float:
+    """0 to 2: how well a table's row names, title and dates match the question.
+
+    Long tables lose out in BM25, though one row may be exactly what was asked for.
+    """
+    if item.kind != "table":
+        return 0.0
+    asked = _name_words(query)
+    dates = {word for word in asked if _is_date_word(word)}
+    words = asked - dates
+
+    def match(name: str) -> float:
+        named = _name_words(name)
+        shared = len(named & words)
+        return shared * shared / (len(named) * len(words)) if shared else 0.0
+
+    lines = item.text.split("\n")
+    score = max(match(line.split(" | ")[0]) for line in lines) + match(item.title) / 2
+    if score and dates:
+        top = _name_words("\n".join((item.title, *lines[:3])))
+        score += len(dates & top) / len(dates) / 2
+    return score
+
+
 def rank_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
     """Best match first. Ties keep page order.
 
     The top heading is left out: every slice shares it, so it would only favour short ones.
     """
     scores = bm25(query, ["\n".join((*s.path[1:], s.text)) for s in slices])
+    best = max(scores, default=0)
+    scores = [score + best * table_score(s, query) for score, s in zip(scores, slices)]
     order = sorted(range(len(slices)), key=lambda i: -scores[i])
     return [slices[i] for i in order]
 

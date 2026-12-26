@@ -6,7 +6,7 @@ import pytest
 
 from engine.config import Settings
 from engine.models import Document, EngineError, Hit, QueryContext, Slice
-from engine.rank import bm25, rank_hits, rank_slices
+from engine.rank import bm25, rank_hits, rank_slices, table_score
 from engine.safety import check
 from engine.search import TavilyProvider, build_search_url, make_provider
 
@@ -121,3 +121,24 @@ def test_a_matching_page_title_does_not_lift_a_tiny_slice():
 def test_login_wall_wording(text, walled):
     doc = Document("u", 200, "t", None, (Slice("a", "section", "t", ("t",), text),))
     assert [w.code for w in check(doc)] == (["login_required"] if walled else [])
+
+
+def _table(name, title, *lines):
+    return Slice(name, "table", title, ("Report", title), "\n".join(lines))
+
+
+def test_table_whose_row_name_and_dates_match_comes_first():
+    filler = [f"Item {i} | {i} | {i}" for i in range(60)]
+    sheet = _table("a", "Balance Sheets", " | May 31, 2021 | May 31, 2020", *filler, "Inventories | 7 | 8")
+    older = _table("b", "Balance Sheets", " | May 31, 2016 | May 31, 2015", *filler, "Inventories | 5 | 6")
+    text = "Inventory rose in 2021. Our inventory at May 31 was held in ports. " * 3
+    prose = Slice("c", "section", "Inventory", ("Report", "Inventory"), text)
+    ranked = rank_slices([prose, older, sheet], "inventory at May 31, 2021")
+    assert ranked[0] is sheet
+
+
+def test_table_that_does_not_match_gets_no_lift():
+    table = _table("a", "Crew", "Name | Port", "Ann | Hull")
+    assert table_score(table, "total assets 2021") == 0
+    prose = Slice("b", "section", "Assets", ("Report", "Assets"), "Total assets grew in 2021.")
+    assert rank_slices([table, prose], "total assets 2021")[0] is prose
