@@ -236,3 +236,10 @@ def test_pdf_page_fragments_and_tracking_share_a_result():
                 ("?_sp=abc#page=1", "?x8s3c6t9z1=#page=9", "?edition=corrected")]
 
     assert len(asyncio.run(search_for_role(lookup, "decision", None))) == 2
+
+
+def test_filler_words_do_not_trigger_extra_searches():
+    from engine.search import role_topics
+
+    assert role_topics("a of the") == ()
+    assert role_topics("a teacher of music") == ("teacher music",)

@@ -204,7 +204,9 @@ def role_topics(role: str | None) -> tuple[str, ...]:
     for names, topics in ROLE_TOPICS:
         if words & names:
             return topics
-    return (role.strip(),) if role and role.strip() else ()
+    meaningful = [w for w in re.findall(r"\w+", (role or "").strip())
+                  if w.lower() not in {"a", "an", "the", "of", "and", "for", "in", "to", "as"}]
+    return (" ".join(meaningful),) if meaningful else ()
 
 
 def _result_key(url: str) -> str:
