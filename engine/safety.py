@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from .injection import clean_document
 from .models import Document, Warning
 
 LOGIN_WALL = re.compile(  # content is withheld; "log in to comment" is not a wall
@@ -28,20 +29,30 @@ OUTDATED = re.compile(
 SHORT_PAGE_CHARS = 1500
 
 
+# --- warnings and cleaning ---
+
+
 def detect_injection(doc: Document) -> list[Warning]:
-    """Hook: return `injection` warnings for text that tries to instruct the agent."""
-    return []
+    """Return `injection` warnings for text that tries to instruct the agent."""
+    _, warnings = clean_document(doc)
+    return warnings
 
 
 def clean(doc: Document) -> tuple[Document, list[Warning]]:
-    """Stand-in (Owner 4): the page with live attacks removed, plus all its warnings.
+    """Return the page with live attacks removed, plus all of its warnings.
 
     Keep every slice_id, so /open still finds the slices that /inspect listed.
     """
-    return doc, check(doc)
+    cleaned, injection_warnings = clean_document(doc)
+    return cleaned, _page_warnings(cleaned, injection_warnings)
 
 
 def check(doc: Document) -> list[Warning]:
+    _, injection_warnings = clean_document(doc)
+    return _page_warnings(doc, injection_warnings)
+
+
+def _page_warnings(doc: Document, injection_warnings: list[Warning]) -> list[Warning]:
     warnings: list[Warning] = []
     text = "\n".join(s.text for s in doc.slices)
 
@@ -59,7 +70,7 @@ def check(doc: Document) -> list[Warning]:
         )
     if OUTDATED.search(text):
         warnings.append(Warning("outdated", "The page says it is no longer current."))
-    warnings.extend(detect_injection(doc))
+    warnings.extend(injection_warnings)
     if doc.truncated:
         warnings.append(
             Warning("partial", "The page was cut short by the size or time limit.")
@@ -67,9 +78,5 @@ def check(doc: Document) -> list[Warning]:
     if not doc.slices and not any(w.code == "login_required" for w in warnings):
         warnings.append(
             Warning("partial", "No readable text was found. The page may need a browser.")
-        )
-    if doc.hidden_text:
-        warnings.append(
-            Warning("other", f"{len(doc.hidden_text)} characters of hidden text were left out.")
         )
     return warnings

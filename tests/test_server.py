@@ -40,7 +40,7 @@ def test_find_inspect_open(call, site):
     assert opened["slice_id"] == top["slice_id"] and opened["kind"] in KINDS
     assert opened["content"].startswith("Harbour ferry > Timetable > Weekend departures\n\nDay |")
     assert opened["date"] == "2026-03-04"
-    assert codes(call("/open", url=url, slice_id=top["slice_id"])) == {"other"}
+    assert codes(call("/open", url=url, slice_id=top["slice_id"])) == set()
 
 
 def test_open_works_after_a_restart_and_ids_ignore_the_query(make_client, site):
