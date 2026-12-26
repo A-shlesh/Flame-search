@@ -3,8 +3,6 @@
     results = rank_hits(hits, context)               # /find, before opening the pages
     results = await rank_candidates(found, context)  # /find, after opening them
     slices = rank_slices(doc.slices, query)          # /inspect
-
-Hooks: trust_score, freshness_score and role_score are neutral until a teammate fills them in.
 """
 
 from __future__ import annotations
@@ -13,10 +11,12 @@ import math
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 
 from urllib.parse import unquote, urlsplit
 
+from .extract import parse_date, visible_date
 from .search import role_topics
 from .models import Candidate, Hit, QueryContext, Slice
 
@@ -42,11 +42,6 @@ def trust_score(hit: Hit, context: QueryContext) -> float:
     return _evidence(hit, "", context.query)[0]
 
 
-def freshness_score(hit: Hit, context: QueryContext) -> float:
-    """Hook: added to the hit's score. Use context.max_age_days and hit.date."""
-    return 0.0
-
-
 def role_score(hit: Hit, context: QueryContext) -> float:
     """Hook: added to the hit's score. Use context.role."""
     topics = set(tokenize(" ".join(role_topics(context.role))))
@@ -54,6 +49,143 @@ def role_score(hit: Hit, context: QueryContext) -> float:
     title_terms = topics.intersection(tokenize(hit.title))
     snippet_terms = topics.intersection(tokenize(hit.snippet))
     return min(2, len(title_terms)) * 0.6 + min(3, len(snippet_terms)) * 0.12
+
+
+# --- dates and editions ---
+
+
+YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+LATEST = re.compile(r"\b(?:latest|newest|most recent|current)\b", re.I)
+DOCS = re.compile(r"\b(?:docs?|documentation|manual|reference|guide)\b", re.I)
+OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old version|unsupported version)\b", re.I)
+
+
+def _dated(hit: Hit, page_date: str | None = None, body: str = "") -> Hit:
+    stamp = parse_date(hit.date) or parse_date(page_date) or visible_date(body) or visible_date(hit.snippet)
+    if not stamp:
+        path = unquote(urlsplit(hit.url).path)
+        match = re.search(r"(?<!\d)(\d{4}[-/]\d{2}[-/]\d{2})(?!\d)", path)
+        if match:
+            stamp = parse_date(match[1].replace("/", "-"))
+    return replace(hit, date=stamp) if stamp != hit.date else hit
+
+
+def _too_old(hit: Hit, context: QueryContext) -> bool:
+    if not hit.date or not context.max_age_days:
+        return False
+    return (date.today() - date.fromisoformat(hit.date)).days > context.max_age_days
+
+
+def _age_note(hit: Hit, context: QueryContext) -> str:
+    if not hit.date:
+        return " No date found." if not context.max_age_days else " No date found. Age limit unverified."
+    if _too_old(hit, context):
+        return " Older than the requested limit."
+    return ""
+
+
+def freshness_score(hit: Hit, context: QueryContext) -> float:
+    if not context.max_age_days:
+        return 0
+    if not hit.date:
+        return -8
+    return -16 if _too_old(hit, context) else 0
+
+
+def _version(text: str, docs: bool) -> tuple[int, ...]:
+    number = r"(\d{1,4}(?:\.\d{1,5}){0,3})(?!\w|\.\d)"
+    match = re.search(r"\b(?:v(?:ersion)?|release|edition)[ /:-]*" + number, text, re.I)
+    if not match:
+        match = re.search(r"\b(\d{1,3})(?:st|nd|rd|th) edition\b", text, re.I)
+    if not match and docs:
+        match = re.search(r"(?<![\w.])" + number, text)
+    if not match:
+        match = re.search(r"(?<![\w.])(\d{1,3}(?:\.\d{1,5}){1,3})(?![\w.])", text)
+    if not match or YEAR.fullmatch(match[1]):
+        return ()
+    return tuple(map(int, match[1].split(".")))
+
+
+def _title_version(hit: Hit, docs: bool) -> tuple[int, ...]:
+    # A trailing site label can name a newer manual than the release being described.
+    title = re.split(r"\s+[—|–]\s+", hit.title, maxsplit=1)[0]
+    return _version(title, docs)
+
+
+def _edition(hit: Hit, docs: bool) -> tuple[int, ...]:
+    path = unquote(urlsplit(hit.url).path)
+    version = _title_version(hit, docs) or _version(path, docs)
+    if version:
+        return version
+    year = YEAR.search(hit.title)
+    if year:
+        return (int(year[0]),)
+    if hit.date:
+        return tuple(map(int, hit.date.split("-")))
+    year = YEAR.search(path)
+    return (int(year[0]),) if year else ()
+
+
+def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
+           outdated: set[str]) -> list[RankedHit]:
+    """Compare editions only after checking access, topic and publisher."""
+    query = context.query
+    docs = bool(DOCS.search(query))
+    latest = bool(LATEST.search(query))
+    wanted = _version(query, docs)
+    year = YEAR.search(query)
+    previous = latest and re.search(r"\b(previous|prior|before|preceding|two|2)\b", query, re.I)
+    terms = set(tokenize(LATEST.sub("", query))) - STOPWORDS - {
+        "previous", "prior", "before", "preceding", "edition", "version", "two", "one", "find",
+        "doc", "documentation", "manual", "guide", "2",
+    }
+
+    def related(hit: Hit) -> bool:
+        return not terms or len(terms.intersection(tokenize(hit.title))) >= len(terms) / 2
+
+    def key(pair):
+        score, item = pair
+        hit = item.hit
+        if item.trust <= 0.2:
+            return (0, score)
+        path = unquote(urlsplit(hit.url).path)
+        edition = _edition(hit, docs)
+        exact = bool(wanted and edition[:len(wanted)] == wanted)
+        if year:
+            named = YEAR.search(hit.title) or YEAR.search(path)
+            exact = (named[0] if named else (hit.date or "")[:4]) == year[0]
+        stale = hit.url in outdated or bool(OLD.search(f"{hit.title} {urlsplit(hit.url).hostname} {path}"))
+        if not (latest or docs or wanted) or year:
+            if exact and not re.search(r"\b(?:v\.?|vs\.?|versus)\s", query, re.I):
+                score += 10
+            elif stale:
+                score -= 6
+            return (1, freshness_score(hit, context), score)
+        current = bool(
+            re.search(r"/(?:current|stable|latest)/", path, re.I)
+            or re.search(r"\b(?:current|stable|latest) version\b", hit.title, re.I)
+        )
+        relevant = related(hit)
+        primary = item.trust == 0.95
+        named_version = bool(_title_version(hit, docs)) if latest and not docs else False
+        coverage = len(terms.intersection(tokenize(hit.title)))
+        versioned = bool(edition and edition[0] < 1900)
+        return (1, exact, freshness_score(hit, context), relevant, not stale, primary,
+                current, coverage, named_version, versioned, edition, score)
+
+    ordered = [item for _, item in sorted(ranked, key=key, reverse=True)]
+    if previous and ordered:
+        first = _edition(ordered[0].hit, docs)
+        named = _title_version(ordered[0].hit, docs)
+        for i, item in enumerate(ordered[1:], 1):
+            if item.trust <= 0.2 or not related(item.hit):
+                continue
+            if named and not _title_version(item.hit, docs):
+                continue
+            if () < _edition(item.hit, docs) < first:
+                ordered.insert(1, ordered.pop(i))
+                break
+    return ordered
 
 
 # --- BM25 -----------------------------------------------------------------------------
@@ -141,12 +273,15 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     scores = [relevance[i] / best + 0.5 * (1 - i / len(hits)) for i in range(len(hits))]
     ranked = []
     for i, hit in enumerate(hits):
-        total = scores[i] + freshness_score(hit, context) + role_score(hit, context)
+        hit = _dated(hit)
+        total = scores[i] + role_score(hit, context)
         trust = min(max(trust_score(hit, context), 0.0), 1.0)
-        total += _priority(hit, context, trust)
-        ranked.append((total, RankedHit(hit, trust, _why(hit, context.query))))
-    ranked.sort(key=lambda pair: -pair[0])
-    return [item for _, item in ranked]
+        total += _priority(hit, context, trust) + _fact_score(hit, context.query)
+        why = _why(hit, context.query)
+        if context.max_age_days or LATEST.search(context.query) or DOCS.search(context.query):
+            why += _age_note(hit, context)
+        ranked.append((total, RankedHit(hit, trust, why)))
+    return _order(ranked, context, set())
 
 
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:
@@ -156,6 +291,7 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
     matches = bm25(context.query, texts)
     best = max(matches, default=0) or 1
     ranked = []
+    outdated = set()
     for c, body, text, match in zip(found, bodies, texts, matches):
         warnings = {w.code for w in c.warnings}
         status = c.doc.status if c.doc else None
@@ -168,7 +304,8 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
             why = "Opened, but no readable text was found."
             ranked.append((-50 + match / best, RankedHit(c.hit, 0.2, why)))
             continue
-        trust, reason = _evidence(c.hit, body, context.query)
+        hit = _dated(c.hit, c.doc.date if c.doc else None, body)
+        trust, reason = _evidence(hit, body, context.query)
         topics = set(tokenize(" ".join(role_topics(context.role)))) - STOPWORDS
         terms = topics.intersection(tokenize(text))
         why = reason
@@ -188,8 +325,20 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
             why += " " + c.hit.title
         score = match / best + trust + _priority(c.hit, context, trust)
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
-        ranked.append((score, RankedHit(c.hit, trust, why[:300])))
-    return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])]
+        if "outdated" in warnings or (c.doc and OLD.search(c.doc.title)):
+            outdated.add(hit.url)
+        score += _fact_score(hit, context.query, body)
+        note = _age_note(hit, context)
+        ranked.append((score, RankedHit(hit, trust, why[:300 - len(note)] + note)))
+    return _order(ranked, context, outdated)
+
+
+def _fact_score(hit: Hit, query: str, body: str = "") -> int:
+    if len(query.split()) > 12 or not re.match(r"^(when|where|who|what)\b", query, re.I):
+        return 0
+    if re.search(r"/(?:posts?|status|reels?|shorts|tweets?)/|/@", urlsplit(hit.url).path, re.I):
+        return -4
+    return 2 if body.strip() else 0
 
 
 def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
