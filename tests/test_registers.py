@@ -24,18 +24,44 @@ def laureate(name, city, motivation, year="1950", gender="female"):
     }
 
 
+TEXTS = {
+    "/rfc-index.txt": """
+0901 The Moss Protocol. A. Fern. May 1990. (Obsoleted by RFC9102) (Status: PROPOSED STANDARD)
+
+9102 The Moss Protocol. A. Fern. May 2022. (Status: PROPOSED STANDARD)
+
+9103 Glow Signal Exchange (GSX) over Moss. A. Fern. June 2022. (Status: PROPOSED STANDARD)
+
+9104 Musings on TLS. A. Fern. June 2022. (Status: INFORMATIONAL)
+""",
+    "/assignments/http-status-codes/http-status-codes-1.csv": 'Value,Description,Reference\n499,Moss Too Wet,"[RFC 9107, Section 2]"\n',
+    "/assignments/http-fields/field-names.csv": "Field Name,Status\nMoss-Age,permanent,,[RFC-ietf-moss-rfc9108bis-02: Moss],\n",
+    "/opinions/slipopinion/22": """<td>22-77</td><td><a href='/opinions/22pdf/22-77_ab.pdf' target='_blank' title="Held.">Alder v. Beacon Co.</a></td>
+        <td>21-5</td> <td><a href='/opinions/22pdf/21-5_cd.pdf' title="Held.">Cedar v. Dune</a></td>""",
+}
+
+
 def find(query, exhibit=False):
     row = '<tr><td>2</td><td><a href="/ix?doc=/Archives/larch_ex13.htm">x</a></td><td>EX-13</td></tr>' if exhibit else ""
     replies = {
         "/files/company_tickers.json": {
             "0": {"cik_str": 7, "ticker": "LRCH", "title": "LARCH CORP"},
             "1": {"cik_str": 8, "ticker": "LT", "title": "Larch Timber Inc."},
+            "2": {"cik_str": 9, "ticker": "OAK", "title": "Oak Stores, Inc."},
         },
         "/submissions/CIK0000000007.json": {"filings": {"recent": FILINGS, "files": []}},
         "/2.1/laureates": {"laureates": [
             laureate("Ada Fern", "Oslo", "for the discovery of glowing moss"),
             laureate("Tom Oak", "Lima", "for the discovery of glowing moss", gender="male"),
         ]},
+        "/api/xbrl/companyconcept/CIK0000000009/us-gaap/Assets.json": {"units": {"USD": [
+            {"form": "10-K", "end": "2022-01-29", "fy": 2021, "accn": "a"},
+            {"form": "10-K", "end": "2022-01-29", "fy": 2022, "accn": "b"},
+            {"form": "10-K", "end": "2023-01-28", "fy": 2022, "accn": "b"},
+        ]}},
+        "/submissions/CIK0000000009.json": {"filings": {"recent": {
+            "form": ["10-K", "10-K"], "accessionNumber": ["9-23-1", "9-22-1"], "filingDate": ["2023-03-08", "2022-03-09"],
+            "reportDate": ["2023-01-28", "2022-01-29"], "primaryDocument": ["oak23.htm", "oak22.htm"]}, "files": []}},
         "/api/peps.json": {"9001": {"title": "Removing rusty gates from the garden"}},
     }
 
@@ -45,6 +71,8 @@ def find(query, exhibit=False):
             return httpx.Response(200, json=replies[path])
         if path.endswith("-index.htm"):
             return httpx.Response(200, text=f"<table>{row}</table>")
+        if path in TEXTS:
+            return httpx.Response(200, text=TEXTS[path])
         if path == "/protocols":
             return httpx.Response(200, text='<a href="/assignments/moss/moss.xhtml#a">Moss Colour Codes</a>')
         return httpx.Response(404)
@@ -88,3 +116,35 @@ def test_registries_and_proposals_by_title():
     assert find("IANA moss colour codes registry entry 7") == ["https://www.iana.org/assignments/moss/moss.xhtml"]
     assert find("accepted Python proposal removing rusty gates garden") == ["https://peps.python.org/pep-9001/"]
     assert find("IANA fern registry") == []
+
+
+def test_a_fiscal_year_is_named_as_the_company_names_it():
+    assert find("Oak Stores FY2022 total assets") == ["https://www.sec.gov/Archives/edgar/data/9/9231/oak23.htm"]
+    assert find("Oak Stores fiscal 2021 net sales") == ["https://www.sec.gov/Archives/edgar/data/9/9221/oak22.htm"]
+
+
+def test_figures_of_a_product_lead_to_the_annual_report_but_quarters_do_not():
+    assert find("Larch wooden spoons net sales 2022") == [FOLDER + "1233/larch22.htm"]
+    assert find("Larch second quarter 2022 net sales") == [] and find("larch tree growth 2022") == []
+
+
+@pytest.mark.parametrize("query", ["Alder v. Beacon 2023 holding", "Supreme Court docket No. 22-77 holding"])
+def test_a_recent_opinion_by_name_or_docket(query):
+    assert find(query) == [
+        "https://www.law.cornell.edu/supremecourt/text/22-77", "https://www.supremecourt.gov/opinions/22pdf/22-77_ab.pdf"]
+
+
+def test_who_won_leads_to_the_whole_prize():
+    assert find("Nobel Prize in Physics 1950 who shared which part") == [
+        "https://www.nobelprize.org/prizes/physics/1950/summary/"]
+
+
+@pytest.mark.parametrize(
+    "query, number",
+    [
+        ("HTTP 499 status code", 9107), ("Moss-Age header HTTP", 9108), ("MOSS protocol frames over TCP", 9102),
+        ("GSX over Moss protocol frames TCP", 9103), ("TCP fern header", None),
+    ],
+)
+def test_the_standard_in_force_without_its_number(query, number):
+    assert find(query) == ([f"https://www.rfc-editor.org/rfc/rfc{number}.html"] if number else [])

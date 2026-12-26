@@ -19,11 +19,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
 from .extract import parse_date
+from .fetch import GuardedClient
 from .models import EngineError, Hit
 from .registers import BROWSER, Registers
 
@@ -122,6 +123,26 @@ NAME = re.compile(
 )
 
 
+SEASON = re.compile(
+    r"\b(\d{4})(?:[-–/](\d{2}|\d{4}))? ((?:[A-Z][\w'’]*\.? ?|de |of |the ){1,6}?)(?:(?:season|final|regular|drivers|constructors"
+    r"|championship)\W* ?)*(?:standings|table|season|champion\w*)\b", re.I
+)
+
+
+def seasons(query: str) -> list[str]:
+    """Titles a league's or series' season may have, for a question about its standings."""
+    if not (found := SEASON.search(query)) or not re.search(r"\bstandings|\btable\b|\bchampion|\bpoints\b|\bwins\b", query, re.I):
+        return []
+    start, end, name = found[1], found[2], found[3].strip()
+    name = re.sub(r"(?: (?:Season|Final|Drivers|Constructors|World|Championship|League Table)\W*)+$", "", name)
+    if not name or re.search(r"\bOlympic|\bWorld Cup\b", name):
+        return []
+    if end:
+        year = f"{start}–{end[-2:]}"
+        return [f"{year} {name} season", f"{year} {name}"]
+    return [f"{start} {name} season", f"{start} {name} World Championship", f"{start} {name}"]
+
+
 def is_encyclopedic(query: str) -> bool:
     return bool(ENCYCLOPEDIC.search(query) and not NOT_ENCYCLOPEDIC.search(query))
 
@@ -148,7 +169,7 @@ BIRTH = re.compile(r"\bbirth|\bborn\b", re.I)
 
 class Encyclopedia:
     URL = "https://en.wikipedia.org/w/api.php"
-    SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+    SOURCE = "https://en.wikipedia.org/w/index.php"
     LIMIT = 4
     STEPS = 3  # from a thing, to the person it is named after, to that person's article
 
@@ -235,7 +256,7 @@ class Encyclopedia:
     async def _ask(self, more: dict, titles: list[str]) -> tuple[dict[str, str], dict[str, str]] | None:
         """(first paragraphs of these titles, snippets of the articles found), or None if it is busy."""
         if time.monotonic() < self._rest_until:
-            return await self._summaries(titles)
+            return await self._sources(titles)
         asked = {"action": "query", "format": "json", **more}
         if titles:
             asked |= {
@@ -247,7 +268,7 @@ class Encyclopedia:
             if reply.status_code != 200:
                 wait = reply.headers.get("Retry-After", "")
                 self._rest_until = time.monotonic() + (int(wait) if wait.isdigit() else 30)
-                return await self._summaries(titles)
+                return await self._sources(titles)
             found = reply.json().get("query", {})
             order = {page["title"]: page.get("extract", "") for page in found.get("pages", {}).values() if "pageid" in page}
             moved = {item["from"]: item["to"] for key in ("normalized", "redirects") for item in found.get(key, [])}
@@ -265,18 +286,24 @@ class Encyclopedia:
         }
         return intros, notes
 
-    async def _summaries(self, titles: list[str]) -> tuple[dict[str, str], dict[str, str]] | None:
-        """The same from the articles' short summaries, which are served separately."""
-        async def one(title: str) -> dict:
-            try:
-                name = quote(title.replace(" ", "_"), safe="")
-                reply = await self._client.get(self.SUMMARY + name, follow_redirects=True)
-                return reply.json() if reply.status_code == 200 else {}
-            except (httpx.HTTPError, ValueError):
-                return {}
+    async def _sources(self, titles: list[str]) -> tuple[dict[str, str], dict[str, str]] | None:
+        """The same from the articles' own source text, which is served separately."""
+        async def one(title: str) -> tuple[str, str]:
+            for _ in range(2):
+                try:
+                    reply = await self._client.get(self.SOURCE, params={"title": title, "action": "raw", "section": 0})
+                except httpx.HTTPError:
+                    return title, ""
+                if reply.status_code != 200:
+                    return title, ""
+                moved = re.match(r"#redirect\s*\[\[([^\]|#]+)", reply.text, re.I)
+                if not moved:
+                    return title, _plain(reply.text)
+                title = moved[1].strip()
+            return title, ""
 
-        found = await asyncio.gather(*map(one, dict.fromkeys(titles)))
-        intros = {s["title"]: s.get("extract", "") for s in found if s.get("type") == "standard" and s.get("title")}
+        found = dict(await asyncio.gather(*map(one, dict.fromkeys(titles))))
+        intros = {title: text for title, text in found.items() if text}
         return (intros, {}) if intros else None
 
     @staticmethod
@@ -294,6 +321,15 @@ def _titles(query: str) -> list[str]:
 def _describes(query: str) -> bool:
     """True if the question describes its subject, as in "designer of X" or "longest river in X"."""
     return bool(SUPERLATIVE.search(query)) or any(re.search(asks, query, re.I) for asks, _ in RELATIONS)
+
+
+def _plain(source: str) -> str:
+    """The sentences of an article's source text, without templates, notes and link marks."""
+    text = re.sub(r"<ref[^>]*/>|<ref.*?</ref>|<!--.*?-->", "", source, flags=re.S)
+    while (shorter := re.sub(r"\{\{[^{}]*\}\}|\{\|[^{}]*\|\}", "", text)) != text:
+        text = shorter
+    text = re.sub(r"\[\[(?:File|Image):[^\[\]]*(?:\[\[[^\]]*\]\][^\[\]]*)*\]\]", "", text)
+    return re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]|'{2,}", r"\1", text).strip()
 
 
 def _is_most(text: str, most: str, query: str) -> bool:
@@ -506,6 +542,31 @@ def _originals(hits: list[Hit]) -> list[Hit]:
     return [replace(hit, url=copy[1]) for copy, hit in copies if copy]
 
 
+LANGUAGES = frozenset(
+    "ar bg bn ca cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru "
+    "sk sl sr sv th tr uk vi zh cn jp kr tw br".split()
+)
+LOCALE = re.compile(r"[a-z]{2}[-_][a-z]{2,4}")
+
+
+def in_english(url: str) -> list[str]:
+    """Where a page in another language, for another country or as Markdown has its English web page."""
+    parts = urlsplit(url)
+    if parts.path.endswith(".md"):
+        return [parts._replace(path=re.sub(r"(?:/index)?\.md$", "/", parts.path), query="").geturl()]
+    folders = parts.path.split("/")
+    for place, folder in enumerate(folders[:4]):
+        low = folder.lower()
+        if low in LANGUAGES or LOCALE.fullmatch(low) and low not in ("en-us", "en_us"):
+            english = "en-us" if LOCALE.fullmatch(low) and "-" in low else "en"
+            tries = (english, None) if low in LANGUAGES or "-" in low else (None, english)
+            return [
+                parts._replace(path="/".join([*folders[:place], *([new] if new else []), *folders[place + 1:]])).geturl()
+                for new in tries
+            ]
+    return []
+
+
 DATA = re.compile(r"/api/|/w/(?:api|index)\.php|/llms(?:-full)?\.txt|\.jsonl?(?:$|\?)|/wiki/(?:Special|Talk|File):", re.I)
 _certain: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()
 
@@ -530,12 +591,19 @@ class WithSources:
         self._client = httpx.AsyncClient(
             transport=transport, timeout=EXTRA_S, headers=AGENT, trust_env=False, follow_redirects=False
         )
+        self._guarded = None if transport else GuardedClient(frozenset(), HEDGE_S)
         self._encyclopedia = Encyclopedia(self._client)
         self._releases = Releases(self._client)
         self._registers = Registers(self._client)
 
+    def warm(self) -> None:
+        """Call once when the server starts, inside its event loop."""
+        self._registers.warm()
+
     async def aclose(self) -> None:
         await self._registers.aclose()
+        if self._guarded:
+            await self._guarded.aclose()
         await self._client.aclose()
         await self.web.aclose()
 
@@ -568,6 +636,8 @@ class WithSources:
         """Pages from the registers or the encyclopedia, and those of them that surely answer."""
         if exact := await self._registers.find(query):
             return exact, exact
+        if season := await self._existing(Encyclopedia.pages(seasons(query)), strict=True):
+            return season[:1], season[:1]
         if not is_encyclopedic(query):
             return [], []
         if not _describes(query) and not BIRTH.search(query):
@@ -579,16 +649,26 @@ class WithSources:
         articles, sure = await self._encyclopedia.search(query)
         return articles, articles[:1] if sure else []
 
-    async def _existing(self, pages: Sequence[Hit], strict: bool = False) -> list[Hit]:
-        """Those of the known pages that are there, or don't say in time. /find still opens them."""
+    async def _existing(self, pages: Sequence[Hit], strict: bool = False, found: bool = False) -> list[Hit]:
+        """Those of the known pages that are there, or don't say in time. /find still opens them.
+
+        `found` marks addresses on sites from a web search: those are asked with the address checks.
+        """
         async def there(hit: Hit) -> bool:
             try:
-                reply = await self._client.head(hit.url, headers=BROWSER, timeout=HEDGE_S)
-            except httpx.TimeoutException:
+                if found and self._guarded:
+                    async with asyncio.timeout(HEDGE_S), self._guarded.stream("HEAD", hit.url, headers={}) as reply:
+                        pass
+                else:
+                    reply = await self._client.head(hit.url, headers=BROWSER, timeout=HEDGE_S)
+            except (httpx.TimeoutException, TimeoutError):
                 return not strict
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, EngineError, OSError, ValueError):
                 return False
-            return reply.status_code == 200
+            moved = urlsplit(urljoin(hit.url, reply.headers.get("Location", "")))
+            asked = urlsplit(hit.url)
+            same = (moved.hostname, moved.path.rstrip("/")) == (asked.hostname, asked.path.rstrip("/"))
+            return reply.status_code == 200 or reply.status_code in (301, 302, 307, 308) and same
 
         return [hit for hit, ok in zip(pages, await asyncio.gather(*map(there, pages))) if ok]
 
@@ -612,7 +692,22 @@ class WithSources:
             found = await web.search(query, limit, age, **more)
         except EngineError as exc:
             return [], exc
-        return [hit for hit in [*found, *_originals(found)] if not DATA.search(hit.url)], None
+        found = [hit for hit in [*found, *_originals(found)] if not DATA.search(hit.url)]
+        return await self._english(query, found), None
+
+    async def _english(self, query: str, hits: list[Hit]) -> list[Hit]:
+        """The same results, with a translated page replaced by the English one if there is one."""
+        if not query.isascii():
+            return hits
+        moved = {hit.url: in_english(hit.url) for hit in hits}
+        have = {hit.url.rstrip("/") for hit in hits}
+        missing = [others for others in moved.values() if not any(url.rstrip("/") in have for url in others)]
+        guesses = list({url: Hit(url, "") for others in missing for url in others}.values())[:6]
+        real = have | {hit.url.rstrip("/") for hit in await self._existing(guesses, strict=True, found=True)}
+        better = {
+            url: next((other for other in others if other.rstrip("/") in real), url) for url, others in moved.items()
+        }
+        return [replace(hit, url=better[hit.url]) for hit in hits]
 
     async def _newest(self, query: str, limit: int, began: float) -> list[Hit]:
         """The announcement of the exact release that was newest, or a list of all releases."""

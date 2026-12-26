@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 from .extract import parse_date, visible_date
 from .registers import issuer
 from .search import known_topics, role_topics
-from .sources import DATA, HOSTING, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, names
+from .sources import DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, names
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
 log = logging.getLogger("engine")
@@ -243,10 +243,6 @@ def _order(ranked: list[tuple[float, RankedHit]], context: QueryContext,
 
 # --- language ---
 
-LANGUAGES = frozenset(
-    "ar bg bn ca cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru "
-    "sk sl sr sv th tr uk vi zh cn jp kr tw br".split()
-)
 FOREIGN_WORDS = frozenset(
     "der die das und ist nicht le les des est une dans el los las del una por para il di che della "
     "het een van niet och att som det og ikke w na jest sie nie e o os uma nao ve bir ile dan yang".split()
@@ -278,7 +274,7 @@ def _translated(hit: Hit, body: str, query: str) -> bool:
 # --- what kind of answer is asked for ---
 
 CASE = re.compile(r"\b(?:v\.?|vs\.?|versus)\s", re.I)
-FILING = re.compile(r"\bannual report|\b10[- ]?k\b", re.I)
+FILING = re.compile(r"\bannual report|\b10[- ]?k\b|\bFY ?\d{2,4}\b", re.I)
 TABLE = re.compile(
     r"\btable|\bstandings|\brankings?\b|\bcensus\b|\bmedals?\b|\bbalance sheets?|\bstatements? of\b"
     r"|\bby (?:state|province|country)\b", re.I
@@ -416,6 +412,8 @@ def _opinion_score(hit: Hit, body: str, query: str) -> float:
     start = f"{hit.title} {body[:3000]}".lower()
     if not all(_holds(start, name) for name in _party_names(query.lower())):
         return -2
+    if "docketpdf" in hit.url.lower():
+        return -4  # a brief by one side
     marks = len({m.group().lower() for m in OPINION.finditer(body)})
     score = min(marks, 5) * 0.5 + 2.5 * min(len(body) / 20000, 1) if marks > 2 else 0
     return score - 3 * bool(STUDY.search(f"{hit.title} {urlsplit(hit.url).path}"))
@@ -454,9 +452,9 @@ def _product_score(hit: Hit, context: QueryContext) -> float:
     named = words & set(tokenize(f"{hit.title} {parts.hostname} {parts.path}".replace("_", " ")))
     score = 5 * len(named) / len(words) - 3
     folders = parts.path.lower().split("/")[:-1]
-    score += 1.5 * (asked[0].split()[-1].lower() in folders)
+    score += 1.5 * _has_folder(folders, asked[0])
     manual = re.match(r"(?:docs|learn|developers?)\.", parts.hostname or "")
-    score += 3 * bool(manual and words & set(folders[:3]))
+    score += 3 * bool(manual and _has_folder(folders[:3], asked[0]))
     last = tokenize(re.sub(r"\.\w+$", "", parts.path.rstrip("/").rsplit("/", 1)[-1]))
     score += 1.5 * bool(topics & set(last)) + 3 * (set(last) <= topics and not manual)  # /pricing: the main page
     title = set(tokenize(_subject_title(hit))) - STOPWORDS
@@ -464,6 +462,20 @@ def _product_score(hit: Hit, context: QueryContext) -> float:
     if re.search(r"\bblogs?\b|\bnews\b|\bchangelog\b|\bpress\b", f"{parts.hostname} {parts.path}", re.I):
         score -= 2
     return score
+
+
+def _has_folder(folders: Sequence[str], name: str) -> bool:
+    """True if a folder of the address is named after the product, as in "/lambda/" or "/amazondynamodb/"."""
+    product = name.lower().split()[-1] if name else ""
+    return any(product == folder or len(product) > 5 and product in folder for folder in folders if product)
+
+
+def _is_role_page(hit: Hit, context: QueryContext) -> bool:
+    """True for a page of the asked product itself that is about what the job needs."""
+    path = urlsplit(hit.url).path.lower()
+    topics = set(tokenize(" ".join(known_topics(context.role)))) - {"overview", "reference"}
+    about = set(tokenize(f"{_subject_title(hit)} {path.rstrip('/').rsplit('/', 1)[-1]}"))
+    return _has_folder(path.split("/"), " ".join(names(context.query)[:1])) and bool(topics & about)
 
 
 def _article_score(title: str, body: str, query: str, others: Sequence[str]) -> float:
@@ -535,8 +547,13 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
                 own = 6 * f".{host}".endswith(f".{release.site}")
             else:
                 own = 6 * (_evidence(hit, "", query)[0] == 0.95)
-            days = {_stamp(text) for text in FULL_DATE.findall(body[:3000])} | {hit.date}
-            return 5 + own + 2 * bool(days & {release.day}) + 3 * _names_version(last, release.version)
+            days = {_stamp(text) for text in FULL_DATE.findall(f"{hit.snippet[:300]} {body[:3000]}")} | {hit.date}
+            path = urlsplit(hit.url).path
+            news = re.search(r"\b(?:news|blogs?|weblog|announce\w*|released)\b", f"{hit.title} {path}", re.I)
+            if own and re.fullmatch(rf"(?:(?:www|docs|blog|news)\.)?{re.escape(release.site)}", host):
+                own += 2  # not a mailing list or a test copy
+            dated = 3 * any(day and _near(day, release.day) for day in days)
+            return 5 + own + dated + bool(news) + 3 * _names_version(last, release.version)
         if _title_version(hit, False):
             return -4
     if _preview(hit, query) or re.search(r"\bdraft\b", f"{hit.title} {hit.url}", re.I):
@@ -556,6 +573,11 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
     if listed and any(year_before < stamp <= limit for stamp in stamps):
         return 5
     return 1.5 * bool(re.search(r"\breleases?\b", hit.title, re.I))
+
+
+def _near(day: str, other: str) -> bool:
+    """True within two days: lists and announcements can count from different time zones."""
+    return bool(other) and abs((date.fromisoformat(day) - date.fromisoformat(other)).days) <= 2
 
 
 def _names_version(text: str, version: str) -> bool:
@@ -971,7 +993,7 @@ def rank_hits(hits: Sequence[Hit], context: QueryContext) -> list[RankedHit]:
     hosts: Counter[str] = Counter()
     early = set()
     for item in unique:
-        host = urlsplit(item.hit.url).hostname or ""
+        host = ".".join((urlsplit(item.hit.url).hostname or "").split(".")[-2:])
         hosts[host] += 1
         if hosts[host] <= PER_HOST:
             early.add(id(item))
@@ -1290,6 +1312,7 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
     query = context.query
     pages = {c.hit.url: c for c in found}
     known = {hit.url for hit in certain_pages(query)}
+    release = asked_release(query)
     read = [r for r in ordered if r.trust > 0.2 and pages[r.hit.url].doc]
     if not read:
         return ordered  # nothing could be checked, so leave the choice to the reader
@@ -1304,7 +1327,8 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
             continue  # raw data, or a page about another year
         if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
             continue  # a manual of another version
-        if item is not first and (item.trust <= 0.2 or not c.doc or _translated(item.hit, body, query)):
+        slow = c.problem == "timeout" and release and _is_release_page(item.hit, release.version)
+        if item is not first and (item.trust <= 0.2 or not (c.doc or slow) or _translated(item.hit, body, query)):
             continue
         address, words = _edition_free(item.hit.url), _shingles(body)
         copy = any(
@@ -1337,7 +1361,7 @@ def _enough(kept: list[RankedHit], pages: dict[str, Candidate], known: set[str],
     """How many results to give: few when the first one is clearly the source asked for."""
     query = context.query
     first = kept[0]
-    if not pages[first.hit.url].doc:
+    if not pages[first.hit.url].doc and not (known_topics(context.role) and first.trust == 0.95):
         return 2
     if first.hit.url in known:
         return sum(r.hit.url in known for r in kept[:MOST])
@@ -1347,9 +1371,12 @@ def _enough(kept: list[RankedHit], pages: dict[str, Candidate], known: set[str],
         return 2
     release = asked_release(query)
     if release and _is_release_page(first.hit, release.version):
-        return 1 if first.hit.date == release.day else 2  # the second may give the day
+        second = len(kept) > 1 and _is_release_page(kept[1].hit, release.version) and kept[1].trust == 0.95
+        return 1 + second  # notes and announcement: one of them gives the day
     if FILING.search(query) and _is_named_source(first.hit, first.trust, query):
         return 1
+    if known_topics(context.role) and first.trust == 0.95:
+        return 1 + (len(kept) > 1 and kept[1].trust == 0.95 and _is_role_page(kept[1].hit, context))
     if first.trust == 0.95 or CASE.search(query):
         return 2
     return 3 if first.trust == 0.8 else MOST
