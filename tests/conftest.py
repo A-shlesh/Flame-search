@@ -20,7 +20,7 @@ from engine.server import create_app
 
 # --- tests never use the real keys in .env ---
 
-for _name in ("TAVILY_API_KEY", *(f"GEMINI_API_KEY_{n}" for n in range(1, 5))):
+for _name in ("TAVILY_API_KEY", "YOU_API_KEY", *(f"GEMINI_API_KEY_{n}" for n in range(1, 5))):
     os.environ[_name] = ""
 
 PAGES = Path(__file__).parent / "pages"

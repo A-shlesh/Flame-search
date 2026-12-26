@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from engine.search import TavilyProvider
-from engine.you_search import FallbackProvider, YouProvider
+from engine.you_search import FallbackProvider, YouProvider, with_backup
 
 
 @pytest.mark.parametrize("status", [200, 401, 429, 432, 503, None])
@@ -55,3 +55,11 @@ def test_backup_errors_are_safe(reply):
             await provider.aclose()
 
     asyncio.run(run())
+
+
+def test_backup_is_added_only_with_a_key(monkeypatch):
+    primary = TavilyProvider("test")
+    monkeypatch.setenv("YOU_API_KEY", "")
+    assert with_backup(primary) is primary
+    monkeypatch.setenv("YOU_API_KEY", "test")
+    assert isinstance(with_backup(primary), FallbackProvider)

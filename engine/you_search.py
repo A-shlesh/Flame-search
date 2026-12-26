@@ -67,8 +67,8 @@ class FallbackProvider:
 
     async def search(self, query: str, limit: int, max_age_days: int | None) -> list[Hit]:
         try:
-            # The engine grants four seconds per search; reserve time for the backup.
-            async with asyncio.timeout(2):
+            # The engine grants four seconds per search; keep some for the backup.
+            async with asyncio.timeout(2.5):
                 return await self.primary.search(query, limit, max_age_days)
         except (EngineError, TimeoutError, httpx.TransportError):
             pass
@@ -79,3 +79,9 @@ class FallbackProvider:
             await self.primary.aclose()
         finally:
             await self.backup.aclose()
+
+
+def with_backup(primary: WebProvider) -> WebProvider:
+    """Add You.com only when its key is set. Without it, the first search keeps its full time."""
+    backup = YouProvider()
+    return FallbackProvider(primary, backup) if backup._key else primary
