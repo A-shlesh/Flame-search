@@ -29,6 +29,13 @@ from .models import EngineError, Hit
 from .registers import BROWSER, Registers
 
 AGENT = {"User-Agent": "AgentSearch/0.1 (search engine)"}
+WIKI_AGENT = "AgentSearch/0.1 (https://github.com/A-shlesh/hack-the-flame)"  # it refuses bursts from unnamed apps
+
+
+async def _say_who(request: httpx.Request) -> None:
+    """Only the encyclopedia is told which project is asking."""
+    if request.url.host.endswith(".wikipedia.org"):
+        request.headers["User-Agent"] = WIKI_AGENT
 HEDGE_S = 1.5  # how long a free source has before the paid search starts as well
 EXTRA_S = 3.6  # how long a paid search's results may wait for a free source
 TOTAL_S = 3.7  # for everything; the caller gives up on a search after 4 seconds
@@ -607,7 +614,8 @@ class WithSources:
     def __init__(self, web, transport: httpx.AsyncBaseTransport | None = None):
         self.web = web
         self._client = httpx.AsyncClient(
-            transport=transport, timeout=EXTRA_S, headers=AGENT, trust_env=False, follow_redirects=False
+            transport=transport, timeout=EXTRA_S, headers=AGENT, trust_env=False, follow_redirects=False,
+            event_hooks={"request": [_say_who]},
         )
         self._guarded = None if transport else GuardedClient(frozenset(), HEDGE_S)
         self._encyclopedia = Encyclopedia(self._client)

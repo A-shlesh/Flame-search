@@ -313,3 +313,9 @@ def test_company_is_found_in_a_full_question(query, name):
     companies = [{"title": t, "ticker": t[:4]} for t in ("FERNWICK INC", "OAK HARBOR CORP", "TEAM INC")]
     found = _company(query, companies)
     assert (found or {}).get("title") == name
+
+
+def test_only_the_encyclopedia_is_told_which_project_asks():
+    _, seen = run(Web(), "Fern Bridge history", "newest Fern release as of March 1 2025", reply=wiki(BRIDGE))
+    for request in seen:
+        assert ("github.com" in request.headers["User-Agent"]) == request.url.host.endswith("wikipedia.org")
