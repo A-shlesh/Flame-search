@@ -83,6 +83,8 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 - Text that might be clutter is kept with `slice.minor = True` and listed a little lower.
 - List items, table rows, code blocks and quotes stay whole. One over about 1,000 tokens can be cut
   between its paragraphs, and anything over 40,000 characters has to be.
+- A table up to about 1,500 tokens stays whole. Without a caption it is named after the short title
+  above it. Columns that only hold "$" or ")" are joined to their number.
 - A value is given only with its row and column name. A PDF table that can't be read reliably stays
   plain text, a chart value that isn't written in the page is never guessed, and both say so.
 - Each PDF is read in its own process (`pdf_worker.py`), at most two at once, and ended at the time

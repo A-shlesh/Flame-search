@@ -22,7 +22,6 @@ from urllib.parse import unquote, urlsplit
 
 from .extract import (
     NOTICE,
-    PARAGRAPH_LEVEL,
     Block,
     SliceBuilder,
     heading_line,
@@ -245,7 +244,7 @@ def _add_paragraph(builder: SliceBuilder, item: dict, normal: float) -> None:
         builder.heading(10 + heading[0], text)
     else:
         if number := paragraph_number(text):
-            builder.heading(10 + PARAGRAPH_LEVEL, number)
+            builder.mark(number)
         builder.block(Block(text, whole="\n" in text or bool(LIST_ITEM.match(text))))
 
 

@@ -1,5 +1,7 @@
 import time
 
+import re
+
 import pytest
 
 from engine.extract import ITEM_CHARS, MAX_CHARS, SLICE_CHARS, count_tokens, extract, parse_date
@@ -298,3 +300,101 @@ def test_a_heading_right_before_another_part_of_the_page(region, inside, after):
     assert "Fares" in text
     if "Fares are fixed" in after and region in ("aside", "footer"):
         assert next(s for s in doc.slices if "fixed" in s.text).path[-1] == "Fares"
+
+
+# --- financial tables ---
+
+
+def money(name, *amounts):
+    """A row as annual reports write it: "$", the amount and a gap each in their own cell."""
+    cells = "".join(f"<td>$</td><td>{a}</td><td></td>" for a in amounts)
+    return f"<tr><td colspan=3>{name}</td>{cells}</tr>"
+
+
+def plain(name, *amounts):
+    cells = "".join(f"<td colspan=2>{a}</td><td></td>" for a in amounts)
+    return f"<tr><td colspan=3>{name}</td>{cells}</tr>"
+
+
+YEARS = (
+    "<tr><td colspan=3></td><td colspan=5>As of June 30,</td></tr>"
+    "<tr><td colspan=3></td><td colspan=2>2021</td><td></td><td colspan=2>2020</td><td></td></tr>"
+)
+
+
+def tables(body):
+    return [item for item in html(body).slices if item.kind == "table"]
+
+
+def test_layout_columns_are_joined_into_what_a_reader_sees():
+    rows = money("Cash", "1,204", "988") + plain("Loss", "(17)", "35") + plain("Boats", "", "4")
+    assert tables(f"<table>{YEARS}{rows}</table>")[0].text.splitlines() == [
+        " | As of June 30, / 2021 | As of June 30, / 2020",
+        "Cash | $1,204 | $988",
+        "Loss | (17) | 35",
+        "Boats |  | 4",
+    ]
+
+
+def test_brackets_and_percent_signs_in_their_own_cells_are_joined():
+    row = "<tr><td>Change</td><td>(3</td><td>)%</td><td>12</td><td>%</td></tr>"
+    assert "Change | (3)% | 12%" in tables(f"<table>{row}{row}</table>")[0].text
+
+
+def test_columns_with_values_of_their_own_are_never_joined():
+    rows = "<tr><td>Rent</td><td>50</td><td></td></tr><tr><td>Sales</td><td></td><td>70</td></tr>"
+    head = "<tr><td></td><td colspan=2>2021</td></tr><tr><td></td><td>Debit</td><td>Credit</td></tr>"
+    text = tables(f"<table>{head}{rows}</table>")[0].text
+    assert "Rent | 50 | " in text and "Sales |  | 70" in text
+    same = "<tr><td>Fare</td><td>5</td><td>5</td></tr>" * 2
+    assert "Fare | 5 | 5" in tables(f"<table>{same}</table>")[0].text
+
+
+@pytest.mark.parametrize(
+    "above, title",
+    [
+        ("<p>HARBOUR LINES, INC.</p><p>BALANCE SHEETS</p><p>(in millions)</p>", "BALANCE SHEETS"),
+        ("<p>Fleet value</p><p>Ferries are stated at cost.</p>", "Fleet value"),
+        ("<p>Balance Sheets</p><p>Harbour Lines and Subsidiaries</p>", "Balance Sheets"),
+        ("<p>Balance Sheets</p><p>At June 30</p><p>41</p>", "Balance Sheets"),
+        ("<p>Balance Sheets</p><p><a href='#top'>Table of Contents</a></p>", "Balance Sheets"),
+        ("<h1>Harbour</h1><p>From the ferry handbook</p>", "Harbour"),
+        ("<h2>Assets</h2><p>All ferries are included.</p>", "Assets"),
+    ],
+)
+def test_table_without_a_caption_takes_the_title_above_it(above, title):
+    doc = html(f"{above}<table>{YEARS}{money('Cash', '1,204', '988')}</table>")
+    table = next(item for item in doc.slices if item.kind == "table")
+    assert table.title == title
+    everything = " ".join(item.content for item in doc.slices)
+    assert all(text in everything for text in re.findall(r">([^<]+)<", above))
+
+
+def test_page_footer_does_not_become_the_title_of_every_table():
+    page = "<p>Harbour Report 2021 {}</p><table>" + YEARS + money("Cash", "1", "2") + "</table>"
+    titles = [t.title for t in tables("".join(page.format(number) for number in range(60, 70)))]
+    assert not any("Harbour Report" in title for title in titles[3:])
+
+
+def test_one_very_wide_row_does_not_slow_a_table_down():
+    rows = "<tr><td>a</td><td>b</td></tr>" * 5000 + "<tr>" + "<td colspan=50>x</td>" * 2000 + "</tr>"
+    start = time.perf_counter()
+    assert tables(f"<table>{rows}</table>") and time.perf_counter() - start < 3
+
+
+def test_a_number_mark_names_only_its_own_paragraph():
+    note = "(2) " + "The plan of 17 May allows us to buy back shares for two more years. " * 3
+    body = f"<h2>Shares</h2><p>{note}</p><table>{YEARS}{money('Cash', '1', '2')}</table><p>After.</p>"
+    paths = {item.text[:5]: item.path[-1] for item in html(body).slices}
+    assert paths == {"(2) T": "(2)", " | As": "Shares", "After": "Shares"}
+    body = f"<h2>Shares</h2><p>{note}</p><p>Quarterly results</p><p>They rose.</p>"
+    assert html(body).slices[-1].path[-1] == "Shares"
+
+
+def test_financial_statement_stays_whole_and_a_longer_table_keeps_its_years():
+    rows = "".join(money(f"Item number {i} of the fleet", f"{i},204", "988") for i in range(100))
+    whole = tables(f"<table>{YEARS}{rows}</table>")
+    assert len(whole) == 1 and 3000 < len(whole[0].text) <= 6000
+    parts = tables(f"<table>{YEARS}{rows * 3}</table>")
+    assert len(parts) > 3
+    assert all(part.text.startswith(" | As of June 30, / 2021 |") for part in parts)

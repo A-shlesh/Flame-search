@@ -27,6 +27,7 @@ from .models import Document, EngineError, FetchedPage, Slice
 # --- sizes ---
 
 SLICE_CHARS = 1200  # aim for about 300 tokens
+TABLE_CHARS = 6000  # a table up to about 1,500 tokens, such as a balance sheet, stays whole
 ITEM_CHARS = 4000  # a longer list item or quote may be split between its paragraphs
 MAX_CHARS = 40_000  # nothing may be longer, so /open always fits its limit
 MAX_HEADING_CHARS = 200
@@ -224,8 +225,14 @@ def _units(blocks: list[Block], joiner: str) -> list[str]:
     return units
 
 
-def _pack(units: list[str], joiner: str, header: str = "") -> list[str]:
-    """Join units into parts of about SLICE_CHARS. `header` is repeated in each part."""
+def _pack(units: list[str], joiner: str, header: str = "", whole: int = 0) -> list[str]:
+    """Join units into parts of about SLICE_CHARS. `header` is repeated in each part.
+
+    Units that fit in `whole` characters together are not split up.
+    """
+    everything = joiner.join([header, *units] if header else units)
+    if units and len(everything) <= whole:
+        return [everything]
     parts: list[list[str]] = []
     size = 0
     limit = max(SLICE_CHARS, 2 * len(header))
@@ -254,7 +261,7 @@ ROMAN = re.compile(r"[IVXLC]{1,6}\.\s+\S")
 NUMBERED_PARAGRAPH = re.compile(
     r"(§§?\s?\d[\w.()-]*|¶\s?\d+|\[\d{1,3}\]|\(?\d{1,3}(?:\.\d+)*[.)])\s+\S"
 )
-PARAGRAPH_LEVEL = 9
+MARK_LEVEL = 99  # the number of a paragraph stands below every heading
 
 
 def heading_line(line: str) -> tuple[int, str] | None:
@@ -270,7 +277,7 @@ def heading_line(line: str) -> tuple[int, str] | None:
     if ROMAN.match(line):
         return 4, line
     if numbered := NUMBERED.match(line):
-        return min(6 + numbered.group(1).count("."), PARAGRAPH_LEVEL - 1), line
+        return min(6 + numbered.group(1).count("."), 8), line
     return None
 
 
@@ -278,6 +285,20 @@ def paragraph_number(text: str) -> str | None:
     """The number of a numbered paragraph, such as "12." in a judgment."""
     found = NUMBERED_PARAGRAPH.match(text.lstrip()) if len(text) >= 150 else None
     return found.group(1) if found else None
+
+
+PERIOD = re.compile(r"(?:at|as of|for the|(?:fiscal )?years?|\w+ months)\b.*(?:\d|\bended\b)", re.I)
+
+
+def is_title(text: str) -> bool:
+    """True if a line reads like a title: short, starting with a capital, not a sentence."""
+    if len(text) > 100 or len(text.split()) > 14 or not re.search(r"[^\W\d_]{3}", text):
+        return False
+    if text.endswith((".", ",", ";", ":", "!", "?")) or "\n" in text or " | " in text:
+        return False
+    if PERIOD.match(text) or parse_date(text):
+        return False
+    return text[0].isupper() or text[0].isdigit()
 
 
 # --- building slices ---
@@ -313,14 +334,27 @@ class SliceBuilder:
         self.headings.append((level, text[:MAX_HEADING_CHARS]))
         self.bare = True
 
+    def mark(self, number: str) -> None:
+        """Name the paragraph that follows after its number, such as "(2)"."""
+        self.heading(MARK_LEVEL, number)
+
+    def _end_mark(self) -> None:
+        if self.headings and self.headings[-1][0] == MARK_LEVEL:
+            self.flush()
+            self.headings.pop()
+
     def block(self, block: Block) -> None:
+        if not block.whole and is_title(block.text):
+            self._end_mark()
         self._blocks.append(block)
         self.bare = False
 
     def table(self, caption: str, lines: list[str], header: str, kind: str = "table") -> None:
+        self._end_mark()
         path = self._path()
         name = caption or (self.headings[-1][1] if self.headings else "")
-        parts = _pack([piece for line in lines for piece in _chop(line)], "\n", header)
+        rows = [piece for line in lines for piece in _chop(line)]
+        parts = _pack(rows, "\n", header, whole=TABLE_CHARS)
         self._add(kind, (*path, caption) if caption else path, name, parts, self.minor)
         self.bare = False
 
@@ -378,12 +412,72 @@ class SliceBuilder:
 
 # --- tables ---
 
+MAX_GRID = 500_000  # cells; a larger table keeps its columns as they are
 
 def _span(cell, name: str) -> int:
     try:
         return min(max(int(cell.attributes.get(name) or 1), 1), 50)
     except ValueError:
         return 1
+
+
+YEAR = re.compile(r"(?:[A-Za-z.,'’ ]|\b\d{1,2}\b)*\b(?:19|20)\d\d\b(?:\s*\([\w ]+\))?")
+# What may stand left of the years: "December 31," or "Years ended" or "(In millions)".
+BESIDE_YEARS = re.compile(
+    r"\(.*\)|.*(?:\bended\b.*|\b\d{1,2},?)|(?:in|\$) .*(?:mil|bil|thous).*", re.I
+)
+CURRENCY = re.compile(r"\(?(?:[A-Z]{1,3})?[$€£¥₹]\(?")
+CLOSING = re.compile(r"\)?\s?%?\)?")
+
+
+def _join_cells(left: str, right: str) -> str | None:
+    """What two neighbouring cells read like as one, or None if they are separate values."""
+    if not left or not right or left == right:
+        return left or right
+    return left + right if CURRENCY.fullmatch(left) or CLOSING.fullmatch(right) else None
+
+
+def _join_columns(rows: list[list[str]], merged: list[set[int]]) -> list[list[str]]:
+    """Undo columns that only serve the layout, such as one for "$" and one for its amount.
+
+    `merged` holds, for each row, the columns whose cell began further left. Neighbours are
+    joined if a merged cell or a "$" ties them together and no row has two values there.
+    """
+    width = max(map(len, rows))
+    if width * len(rows) > MAX_GRID:
+        return rows
+    grid = [row + [""] * (width - len(row)) for row in rows]
+    is_title = [len(set(filter(None, row))) < 2 for row in rows]  # says nothing about columns
+    kept: list[list[str]] = []
+    for i, column in enumerate(map(list, zip(*grid, strict=True))):
+        if not any(text and i not in also for text, also in zip(column, merged, strict=True)):
+            continue  # empty, or only repeats wider cells
+        pairs = list(zip(kept[-1], column, strict=True)) if kept else []
+        joined = [_join_cells(left, right) for left, right in pairs]
+        tied = any(left and right and left != right for left, right in pairs) or any(
+            i in also and not title for also, title in zip(merged, is_title, strict=True)
+        )
+        if kept and tied and None not in joined:
+            kept[-1] = joined
+        else:
+            kept.append(column)
+    joined_rows = map(list, zip(*kept, strict=True))
+    return [new if len(old) > 1 else new[:1] for old, new in zip(rows, joined_rows, strict=True)]
+
+
+def _year_rows(rows: list[list[str]]) -> int:
+    """How many rows at the top name the columns by year or date."""
+    found = 0
+    for number, (first, *rest) in enumerate(rows[:4], 1):
+        names = [cell for cell in rest if cell]
+        years = [cell for cell in names if YEAR.fullmatch(cell)]
+        if first and not BESIDE_YEARS.fullmatch(first) or any(
+            re.search(r"\d", cell) and not YEAR.fullmatch(cell) and not BESIDE_YEARS.fullmatch(cell)
+            for cell in names
+        ):
+            break
+        found = number if years else found
+    return min(found, len(rows) - 1)
 
 
 def _header(rows: list[list[str]], marked: int) -> list[str]:
@@ -404,6 +498,8 @@ def _table(node, removed: list[str]) -> tuple[str, list[str], list[list[str]]] |
     """
     caption, rows, dropped = "", [], []
     heads: list[bool] = []  # for each row, whether it names the columns
+    merged: list[set[int]] = []  # for each row, the columns a merged cell also covers
+    groups: list[str] = []  # for each row, the group it belongs to
     group = ""  # the last heading that ran across the whole table
     carried: dict[int, tuple[int, str]] = {}  # column -> (rows left, text) from rowspan
     stack = _children(node)[::-1]
@@ -420,6 +516,7 @@ def _table(node, removed: list[str]) -> tuple[str, list[str], list[list[str]]] |
             dropped.extend(c.text(separator=" ") for c in cells if _is_hidden(c))
             cells = [c for c in cells if not _is_hidden(c)]
             row: list[str] = []
+            also: set[int] = set()
 
             def take_carried():
                 while len(row) in carried:
@@ -433,7 +530,9 @@ def _table(node, removed: list[str]) -> tuple[str, list[str], list[list[str]]] |
                     return None
                 take_carried()
                 text, down = _one_line(_raw_text(cell, dropped)), _span(cell, "rowspan")
-                for _ in range(_span(cell, "colspan")):
+                for place in range(_span(cell, "colspan")):
+                    if place and text:
+                        also.add(len(row))
                     if down > 1:
                         carried[len(row)] = (down - 1, text)
                     row.append(text)
@@ -445,14 +544,19 @@ def _table(node, removed: list[str]) -> tuple[str, list[str], list[list[str]]] |
                     is_title = cells[0].tag == "th" or cells[0].css_first("b, strong") is not None
                     group = row[0] if is_title else group
                     row, is_head = row[:1], False
-                elif group and not is_head:
-                    row[0] = f"{group} / {row[0]}" if row[0] else group
+                    groups.append("")
+                else:
+                    groups.append("" if is_head else group)
                 rows.append(row)
                 heads.append(is_head)
+                merged.append(also)
     if len(rows) < 2 or max(map(len, rows)) < 2:
         return None
     removed.extend(dropped)
-    marked = min((heads + [False]).index(False), len(rows) - 1)
+    rows = _join_columns(rows, merged)
+    for row, group in zip(rows, groups, strict=True):
+        row[0] = " / ".join(filter(None, (group, row[0])))
+    marked = min((heads + [False]).index(False), len(rows) - 1) or _year_rows(rows)
     header = _header(rows, marked)
     return caption, header, rows[marked or bool(header) :]
 
@@ -472,6 +576,15 @@ def _region(node) -> str | None:
     return "menu" if _is_menu(node) else None
 
 
+ABOVE = 6  # how many paragraphs back the title of a table may stand
+COMPANY = re.compile(r".*\b(?:subsidiaries|company|corporation|corp|inc|ltd|plc)\.?", re.I)
+
+
+def _running_line(text: str) -> str:
+    """A line as compared between printed pages, whose footers differ in the page number."""
+    return re.sub(r"\d+", "", text) if len(text.split()) > 2 else text
+
+
 class _HtmlReader:
     """Walks a page once, sending text to the builder and clutter to `removed`."""
 
@@ -486,6 +599,8 @@ class _HtmlReader:
         self._language_link = False
         self._regions: list[str] = ["outside" if has_main else "main"]
         self._saved: list[tuple[list, bool, bool]] = []
+        self._above: list[Block] = []  # paragraphs since the last heading or table
+        self._titles: Counter = Counter()  # how often each short line was seen
         self._holders: list[list] = []  # open list items, quotes and definitions: [tag, chars]
         builder.minor = has_main
 
@@ -556,6 +671,7 @@ class _HtmlReader:
             self._holders.append([node.tag, 0])
         if region:
             self._end_block()
+            self._above.clear()
             self._regions.append("menu" if self._regions[-1] == "menu" else region)
             self._saved.append((self.builder.headings, self.builder.minor, self.builder.bare))
             if region != "menu":
@@ -571,6 +687,7 @@ class _HtmlReader:
             self._link_depth -= 1
         if region:
             self._end_block()
+            self._above.clear()
             self._regions.pop()
             headings, minor, bare = self._saved.pop()
             if region != "menu":
@@ -605,11 +722,13 @@ class _HtmlReader:
     def _paragraph(self, text: str, link_chars: int) -> None:
         if not self._holders:
             if heading := heading_line(text):
+                self._above.clear()
                 self.builder.heading(10 + heading[0], heading[1])  # below any <h1> to <h6>
                 return
             if number := paragraph_number(text):
-                self.builder.heading(10 + PARAGRAPH_LEVEL, number)
-            self.builder.block(Block(text, link_chars=link_chars))
+                self.builder.mark(number)
+            self._above.append(Block(text, link_chars=link_chars))
+            self.builder.block(self._above[-1])
             return
         tag, chars = self._holders[-1]
         joined = chars < ITEM_CHARS and (tag == "blockquote" or (chars == 0) == (tag == "dd"))
@@ -656,14 +775,28 @@ class _HtmlReader:
         # Accordions put the question in a button, so buttons count here.
         text = _one_line(_raw_text(node, self.removed, controls=True)).rstrip("¶# ")
         if text:
+            self._above.clear()
             self.builder.heading(int(node.tag[1]), text)
+
+    def _title_above(self) -> str:
+        """The nearest short title above a table, past notes on units and a few paragraphs."""
+        above, self._above = self._above[-ABOVE:], []
+        if len(above) == 1 and self.builder.headings and self.builder.headings[-1][0] == 1:
+            return ""  # a single line under the main heading is the page's motto
+        titles = [b.text for b in above if is_title(b.text) and 2 * b.link_chars < len(b.text)]
+        titles = [text for text in titles if not COMPANY.fullmatch(text)]
+        self._titles.update(map(_running_line, titles))
+        # A line seen many times is the header or footer of a printed page.
+        kept = [text for text in titles if self._titles[_running_line(text)] <= 3]
+        return kept[-1] if kept else ""
 
     def _table(self, node) -> bool:
         if self._regions[-1] == "menu" or (table := _table(node, self.removed)) is None:
             return False
         self._end_block()
         caption, header, rows = table
-        self.builder.table(caption, [" | ".join(row) for row in rows], " | ".join(header))
+        lines = [" | ".join(row) for row in rows]
+        self.builder.table(caption or self._title_above(), lines, " | ".join(header))
         return True
 
 
@@ -716,7 +849,7 @@ def _extract_text(page: FetchedPage) -> Document:
             builder.heading(*heading)
             continue
         if number := paragraph_number(text):
-            builder.heading(PARAGRAPH_LEVEL, number)
+            builder.mark(number)
         builder.block(Block(text))
     builder.close()
     return Document(

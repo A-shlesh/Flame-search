@@ -141,7 +141,7 @@ def test_canvas_is_described_only_if_no_script_gives_its_values():
 
 
 def test_two_header_rows_are_joined_and_repeated():
-    rows = "".join(f"<tr><td>Plan {i}</td><td>{i}.10</td><td>{i}.20</td></tr>" for i in range(200))
+    rows = "".join(f"<tr><td>Plan {i}</td><td>{i}.10</td><td>{i}.20</td></tr>" for i in range(400))
     head = (
         "<thead><tr><th rowspan=2>Plan</th><th colspan=2>2025</th></tr>"
         "<tr><th>Month</th><th>Year</th></tr></thead>"
@@ -150,7 +150,7 @@ def test_two_header_rows_are_joined_and_repeated():
     assert len(doc.slices) > 2
     for item in doc.slices:
         assert item.text.splitlines()[0] == "Plan | 2025 / Month | 2025 / Year"
-    assert "Plan 150 | 150.10 | 150.20" in doc.slices[-1].text + doc.slices[-2].text
+    assert any("Plan 350 | 350.10 | 350.20" in item.text for item in doc.slices)
 
 
 def test_group_rows_name_the_rows_below_them():
