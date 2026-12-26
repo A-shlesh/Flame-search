@@ -48,20 +48,22 @@ def env(tmp_path, monkeypatch):
     return load
 
 
-def test_each_laptop_uses_its_own_gemini_key(env):
+def test_each_laptop_tries_its_own_gemini_key_first(env):
     keys = "GEMINI_API_KEY_1=one\nGEMINI_API_KEY_3=three\nELEVENLABS_API_KEY=voice\n"
     settings = env(keys + "GEMINI_KEY_NUMBER=3\nGEMINI_MODELS=a, b,,c\n")
-    assert settings.gemini_api_key == "three" and settings.gemini_models == ("a", "b", "c")
+    assert settings.gemini_api_keys == ((3, "three"), (1, "one")) and settings.gemini_models == ("a", "b", "c")
     assert settings.elevenlabs_api_key == "voice"
-    assert not {"three", "voice"} & set(repr(settings).replace("'", " ").split())
-    assert env(keys).gemini_api_key == "one"
-    assert env(keys + "GEMINI_KEY_NUMBER=2").gemini_api_key == ""
+    assert not {"one", "three", "voice"} & set(repr(settings).replace("'", " ").split())
+    in_order = ((1, "one"), (3, "three"))
+    assert env(keys).gemini_api_keys == in_order
+    assert env(keys + "GEMINI_KEY_NUMBER=2").gemini_api_keys == in_order  # key 2 is blank
+    assert env("").gemini_api_keys == ()
     assert env("").gemini_models == ()
 
 
 def test_wrong_settings_do_not_stop_the_engine_or_get_logged(env, caplog):
     settings = env("GEMINI_API_KEY_1=one\nGEMINI_KEY_NUMBER=pasted-key\nTIME_BUDGET_S=pasted-key")
-    assert (settings.gemini_api_key, settings.time_budget_s) == ("", 18.0)
+    assert (settings.gemini_api_keys, settings.time_budget_s) == (((1, "one"),), 18.0)
     assert "GEMINI_KEY_NUMBER" in caplog.text and "pasted-key" not in caplog.text
     for bad in ("0", "-1", "nan", "inf"):
         assert env(f"TIME_BUDGET_S={bad}").time_budget_s == 18.0

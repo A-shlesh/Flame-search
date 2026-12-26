@@ -71,7 +71,8 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 - **Ranking:** `/find` opens the best 12 hits, 5 seconds each. `rank_candidates` is cancelled when
   time runs short, or skipped if it fails, and `rank_hits` is used instead.
 - A file that fails to load is named in the log and skipped.
-- **Settings:** `Settings.load()` gives `gemini_api_key`, `gemini_models` and `elevenlabs_api_key`.
+- **Settings:** `Settings.load()` gives `gemini_api_keys` (number and key, in the order to try),
+  `gemini_models` and `elevenlabs_api_key`. Log a key's number, never the key.
 
 ## Rules the code relies on
 

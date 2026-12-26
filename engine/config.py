@@ -20,7 +20,8 @@ ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 class Settings:
     search_provider: str = "tavily"
     tavily_api_key: str = field(default="", repr=False)
-    gemini_api_key: str = field(default="", repr=False)  # this laptop's own key
+    # (key number, key), this laptop's own first, then the fallbacks. Log only the number.
+    gemini_api_keys: tuple[tuple[int, str], ...] = field(default=(), repr=False)
     gemini_models: tuple[str, ...] = ()  # main model first, then the fallbacks
     elevenlabs_api_key: str = field(default="", repr=False)
     # The contract allows 20 s; 60 s only for "designated large sources", which
@@ -37,7 +38,7 @@ class Settings:
         return cls(
             search_provider=text("SEARCH_PROVIDER").lower() or "tavily",
             tavily_api_key=text("TAVILY_API_KEY"),
-            gemini_api_key=_own_key(text),
+            gemini_api_keys=_gemini_keys(text),
             gemini_models=tuple(filter(None, map(str.strip, text("GEMINI_MODELS").split(",")))),
             elevenlabs_api_key=text("ELEVENLABS_API_KEY"),
             time_budget_s=_seconds(text("TIME_BUDGET_S")),
@@ -47,13 +48,14 @@ class Settings:
 # A wrong value is named in the log but never shown: it could be a key pasted on the wrong line.
 
 
-def _own_key(text: Callable[[str], str]) -> str:
-    """The key GEMINI_KEY_NUMBER points to, or "" (AI off)."""
-    number = text("GEMINI_KEY_NUMBER") or "1"
-    if number not in ("1", "2", "3", "4"):
-        log.warning("GEMINI_KEY_NUMBER must be 1 to 4. AI is off.")
-        return ""
-    return text(f"GEMINI_API_KEY_{number}")
+def _gemini_keys(text: Callable[[str], str]) -> tuple[tuple[int, str], ...]:
+    """Every key that is filled in, starting with the one GEMINI_KEY_NUMBER points to."""
+    own = text("GEMINI_KEY_NUMBER") or "1"
+    if own not in ("1", "2", "3", "4"):
+        log.warning("GEMINI_KEY_NUMBER must be 1 to 4. Using 1.")
+        own = "1"
+    order = sorted(range(1, 5), key=lambda number: number != int(own))
+    return tuple((n, key) for n in order if (key := text(f"GEMINI_API_KEY_{n}")))
 
 
 def _seconds(value: str) -> float:
