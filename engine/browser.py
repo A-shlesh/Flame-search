@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import deque
@@ -82,6 +83,8 @@ def embedded(html):
 
 # --- guarded subrequests ---
 
+log = logging.getLogger(__name__)
+
 async def resource(client, url, cookie, jar, limit):
     origin = _origin(url)
     for _ in range(MAX_REDIRECTS + 1):
@@ -118,15 +121,17 @@ def routing(source, client, cookie, jar, limit):
             if request.method != "GET" or request.resource_type not in allowed or remaining <= 0:
                 return await route.abort()
             if not same and (cookie or jar is not None or request.resource_type != "script"):
+                log.debug("Cross-origin %s refused", request.resource_type)
                 return await route.abort()
             result = await resource(client, url, cookie, jar, remaining)
             if result:
                 status, mime, body = result
+                log.debug("%s HTTP %d (%d bytes)", request.resource_type, status, len(body))
                 remaining -= len(body)
                 if remaining >= 0:
                     return await route.fulfill(status=status, content_type=mime, body=body)
-        except (EngineError, BlockedAddress, httpx.HTTPError, ValueError, TimeoutError):
-            pass
+        except (EngineError, BlockedAddress, httpx.HTTPError, ValueError, TimeoutError) as exc:
+            log.debug("%s failed: %s", request.resource_type, type(exc).__name__)
         await route.abort()
 
     return handle
@@ -160,6 +165,7 @@ class PageActivity:
             }""")
             now = time.monotonic()
             if text != previous:
+                log.debug("Rendered text length %d, pending data requests %d", len(text), len(self.pending))
                 self.changed = now
                 previous = text
             elif text and not self.pending and now - self.changed >= 0.25:
@@ -228,7 +234,8 @@ class Browser:
                     html = await self.run(source, client, cookie, jar, limit)
             except ImportError:
                 return replace(source, truncated=True)
-            except (Error, TimeoutError, OSError):
+            except (Error, TimeoutError, OSError) as exc:
+                log.debug("Render failed: %s", type(exc).__name__)
                 return replace(source, truncated=True)
             if html and _origin(source.url) not in self.sites:
                 self.sites.append(_origin(source.url))
@@ -251,7 +258,10 @@ class Browser:
             page.on("request", activity.started)
             page.on("requestfinished", activity.finished)
             page.on("requestfailed", activity.finished)
-            await page.goto(source.url, wait_until="domcontentloaded", timeout=2500)
+            page.on("pageerror", lambda _: log.debug("Page script error"))
+            # The outer four-second budget also covers slow script downloads.
+            await page.goto(source.url, wait_until="domcontentloaded", timeout=4000)
+            log.debug("DOM ready")
             if not self.wants(source):
                 return await page.content()
             return await activity.settled(page, source, self.wants)

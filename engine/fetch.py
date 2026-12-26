@@ -17,7 +17,8 @@ import re
 import socket
 import time
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Protocol
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -179,6 +180,19 @@ def decode(body: bytes, content_type_header: str, truncated: bool = False) -> st
         return codecs.getincrementaldecoder("utf-8")().decode(body, final=not truncated)
     except UnicodeDecodeError:
         return body.decode("cp1252", "replace")
+
+
+_fresh = ContextVar("fresh_read", default=False)
+
+
+@contextmanager
+def fresh_read():
+    """Bypass the HTTP cache for this task without affecting concurrent readers."""
+    token = _fresh.set(True)
+    try:
+        yield
+    finally:
+        _fresh.reset(token)
 
 
 class _Cache:
@@ -359,10 +373,10 @@ class Fetcher:
         if not account_applies(account, url, url):
             account = None
         key = self._cache.key(url, account)
-        page = self._cache.get(key)
+        page = None if _fresh.get() else self._cache.get(key)
         if page is None:
             page = await self._fetch_http(url, account, seconds)
-            if page.status == 200 and not page.truncated:
+            if not _fresh.get() and page.status == 200 and not page.truncated:
                 self._cache.put(key, page)
         return page
 

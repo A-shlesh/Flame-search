@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Search · Workspace</title>
+<link rel="stylesheet" href="/dashboard/ui.css">
+<script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><span data-icon="layers"></span><div><small>Hack the Flame</small><strong>Agent Search</strong></div></div>
+  <nav aria-label="Workspace">
+    <small>Workspace</small>
+    <a href="#search" data-icon="search">Search</a>
+    <a href="#history" data-icon="clock">Recent searches</a>
+    <small>Tools</small>
+    <a href="#inspect" data-icon="scan">Inspect page</a>
+    <a href="#verify" data-icon="shield">Verify claim</a>
+    <a href="#watch" data-icon="pulse">Page watch <b id="count">0</b></a>
+  </nav>
+  <div class="foot"><small>Local workspace</small><div data-icon="terminal">agent-search/1</div></div>
+</aside>
+<main>
+  <header><div class="crumb"><small>Workspace</small><span data-icon="right"></span><small id="section">Search</small></div>
+    <div class="quick" data-icon="search"><input type="search" id="filter" aria-label="Filter recent searches" placeholder="Find recent…"></div>
+    <span class="avatar" title="Pavan A G">PA</span>
+  </header>
+  <section id="search" class="view">
+    <div class="hero panel">
+      <div id="blueprint" aria-hidden="true"></div>
+      <div class="intro">
+        <small class="badge">Agent search / 01</small>
+        <h1>Search for evidence</h1>
+        <p>Ask a question. Compare ranked sources and read the exact passage behind each result.</p>
+        <form id="ask">
+          <div class="entry" data-icon="search"><input required maxlength="1000" aria-label="Question" id="question" placeholder="What do you want to know?"></div>
+          <div class="controls">
+            <select id="role" aria-label="Agent role"><option value="">All roles</option><option>Engineering</option><option>Security</option><option>Sales</option><option>Finance</option><option>Research</option></select>
+            <select id="age" aria-label="Freshness"><option value="">Any time</option><option value="7">Last week</option><option value="30">Last month</option><option value="365">Last year</option></select>
+            <button class="primary" data-icon="arrow">Search</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <div id="tools">
+      <h2>Research tools</h2>
+      <div class="cards">
+        <a href="#inspect" class="panel"><div class="art"></div><strong>Inspect page</strong><p>Explore sections, tables and charts.</p></a>
+        <a href="#verify" class="panel"><div class="art"></div><strong>Verify claim</strong><p>Check a statement against a source.</p></a>
+        <a href="#watch" class="panel"><div class="art"></div><strong>Page watch</strong><p>Compare a page with a saved copy.</p></a>
+      </div>
+    </div>
+  </section>
+  <section id="inspect" class="view panel tool" hidden>
+    <small>Source tools / 01</small><h1>Inspect page</h1>
+    <form><input required type="url" placeholder="https://…" aria-label="Page URL"><input placeholder="What are you looking for? (optional)" aria-label="Focus question"><button class="primary">Inspect page</button></form>
+  </section>
+  <section id="verify" class="view panel tool" hidden>
+    <small>Source tools / 02</small><h1>Verify claim</h1>
+    <form><input required type="url" placeholder="https://…" aria-label="Source URL"><textarea required placeholder="Enter a claim to check" aria-label="Claim"></textarea><button class="primary">Verify claim</button></form>
+  </section>
+  <section id="watch" class="view panel tool" hidden>
+    <small>Source tools / 03</small><h1>Page watch</h1>
+    <p>Save a public page, then check it for changes. Snapshots last up to an hour or until the engine restarts.</p>
+    <form><input required type="url" placeholder="https://…" aria-label="Page to watch"><button class="primary">Save snapshot</button></form>
+    <div id="saved"></div>
+  </section>
+  <div id="status" role="status"></div>
+  <div id="output"></div>
+  <section id="history" class="view">
+    <div class="row"><h2>Recent searches</h2><button id="clear">Clear history</button></div>
+    <div id="recent" class="panel"></div>
+  </section>
+</main>
+</body>
+</html>
