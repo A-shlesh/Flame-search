@@ -17,7 +17,7 @@ and CTFs. Swap if you prefer, but tell everyone.
 
 1. Clone the repo again if you cloned it before 12:15 on 26 December. The history was rewritten.
 2. Follow the setup in `README.md`. On Windows, use Ubuntu (WSL).
-3. Put your own keys in `.env`. Never commit it, and never paste a key into a chat or an agent.
+3. Put your own Tavily key in `.env`. You don't need a Gemini key. Never commit it, and never paste a key into a chat or an agent.
 4. Create your branch: `owner1-extract`, `owner2-fetch`, `owner3-rank` or `owner4-safety`.
 5. Paste your prompt from the end of your section into your coding agent.
 
@@ -65,7 +65,7 @@ class Candidate:                      # one search result after we opened it
     problem: str = ""                 # "blocked", "not_found", "timeout" or ""
 
 # ai.py (Owner 3)      Never raises. Returns None when AI is off, slow or out of quota.
-async def ask_json(task: str, prompt: str, schema: dict, timeout_s: float = 3.0) -> dict | None
+async def ask_json(task: str, prompt: str, schema: dict, timeout_s: float = 5.0) -> dict | None
 
 # rank.py (Owner 3)
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]
@@ -80,7 +80,7 @@ def clean(doc: Document) -> tuple[Document, list[Warning]]
 ```
 
 `/find` opens the top 12 results at the same time, with at most 5 seconds each. Suggested budget
-inside our 18 seconds: search 4, opening 5, AI 3, and the rest spare.
+inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 
 ### Rules for everyone
 
@@ -97,14 +97,16 @@ inside our 18 seconds: search 4, opening 5, AI 3, and the rest spare.
 
 | Order | Model | Why |
 | --- | --- | --- |
-| 1 | Gemini `gemini-3.5-flash-lite` | Has a free tier and returns JSON in a fixed shape |
-| 2 | Gemini `gemini-3.1-flash-lite` | Also free; used if the first fails or runs out |
-| 3 | Gemini `gemini-4-hydrogen` | Free tier, newer model. May be slower, so keep the 3-second limit |
-| 4 | Gemini `gemini-3.8-flash` | Free tier, but its daily limit may be small. Last resort |
+| 1 | Gemini `gemini-helium` | The strongest Gemini model with a free tier |
+| 2 | Gemini `gemini-4-hydrogen` | Also strong and free. Used if the first fails or runs out |
+| 3 | Gemini `gemini-3.8-flash` | Previous generation, free tier |
+| 4 | Gemini `gemini-3.6-flash` | Previous generation, free tier. Last resort |
 | 5 | No AI | Normal rules. The engine must still be good here, also if Google is down |
 
-- Key: `GEMINI_API_KEY`. One key works for all four models. Keep the model list in one place, so it
-  is easy to change.
+- A-shlesh adds the Gemini key to `.env` on the laptop that does the practice and final runs.
+  Teammates don't need one: without a key, `ask_json` returns None and the normal rules are used.
+- The same key works for all four models. Keep the model list in one place. Use a low thinking level,
+  because these models are stronger but can be slower.
 - Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
 - After an error or a 429, skip that model for a minute and use the next one.
 - Gemini limits differ per project, so check yours in AI Studio. Google may use free-tier input to
