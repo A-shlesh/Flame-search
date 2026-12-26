@@ -12,8 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, timedelta
+from itertools import zip_longest
 from typing import Protocol
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
@@ -24,6 +25,7 @@ from .config import Settings
 from .extract import parse_date, visible_date
 from .fetch import Fetcher, check_url
 from .models import Account, EngineError, FetchedPage, Hit
+from .sources import STOP, WithSources, names
 
 MAX_HITS = 50
 
@@ -49,10 +51,14 @@ class TavilyProvider:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def search(self, query: str, limit: int, max_age_days: int | None) -> list[Hit]:
+    async def search(
+        self, query: str, limit: int, max_age_days: int | None, sites: Sequence[str] = ()
+    ) -> list[Hit]:
         if not self._key:
             raise EngineError("internal", "Web search is not set up: TAVILY_API_KEY is missing.")
         body = {"query": query, "max_results": min(limit, 20), "include_published_date": True}
+        if sites:
+            body["include_domains"] = list(sites)
         if max_age_days:
             days = min(max_age_days, 36500)
             body["start_date"] = (date.today() - timedelta(days=days)).isoformat()
@@ -80,10 +86,11 @@ PROVIDERS: dict[str, Callable[[Settings], WebProvider]] = {
 
 def make_provider(settings: Settings) -> WebProvider:
     try:
-        return PROVIDERS[settings.search_provider](settings)
+        web = PROVIDERS[settings.search_provider](settings)
     except KeyError:
         known = ", ".join(sorted(PROVIDERS))
         raise SystemExit(f"Unknown SEARCH_PROVIDER. Known providers: {known}") from None
+    return WithSources(web)
 
 
 # --- one site's own search --------------------------------------------------------------
@@ -107,7 +114,37 @@ def build_search_url(search_url: str, query: str) -> str:
 async def site_search(
     fetcher: Fetcher, search_url: str, query: str, account: Account | None
 ) -> list[Hit]:
+    """The site's results for the query, mixed with those for its other number, such as "ovens"."""
     check_url(search_url)
+    other = other_number(query) if not account else None
+    if not other:
+        return await _site_results(fetcher, search_url, query, account)
+    main, more = await asyncio.gather(
+        _site_results(fetcher, search_url, query, account),
+        _site_results(fetcher, search_url, other, account),
+        return_exceptions=True,
+    )
+    if isinstance(main, BaseException):
+        raise main
+    if isinstance(more, BaseException):
+        return main
+    pairs = [hit for pair in zip_longest(main, more) for hit in pair if hit]
+    return list({hit.url: hit for hit in reversed(pairs)}.values())[::-1][:MAX_HITS]
+
+
+def other_number(query: str) -> str | None:
+    """The query's own words with the last one made plural or singular. Simple searches need the exact form."""
+    words = [w for w in re.findall(r"[\w'’-]+", query) if w.lower() not in STOP]
+    if not 1 < len(words) <= 8 or not re.fullmatch(r"[a-z]{4,}", words[-1]):
+        return None
+    last = words[-1]
+    words[-1] = last[:-1] if last.endswith("s") and not last.endswith("ss") else last + "s"
+    return " ".join(words)
+
+
+async def _site_results(
+    fetcher: Fetcher, search_url: str, query: str, account: Account | None
+) -> list[Hit]:
     page = await fetcher.fetch(build_search_url(search_url, query), account)
     if page.status in (404, 410):
         raise EngineError("not_found", "The site's search page was not found.")
@@ -202,17 +239,21 @@ def _clean(hits: list[Hit], base_url: str) -> list[Hit]:
 # --- role searches ---
 
 ROLE_TOPICS = (
-    ({"finance", "financial", "accountant", "procurement"}, ("cost pricing", "billing fees")),
-    ({"engineer", "engineering", "developer"}, ("API limits", "implementation integration")),
-    ({"security", "auditor", "cybersecurity"}, ("security isolation permissions", "patching vulnerabilities")),
+    ({"finance", "financial", "accountant", "procurement"}, ("cost pricing billing",)),
+    ({"engineer", "engineering", "developer"}, ("API limits quotas",)),
+    ({"security", "auditor", "cybersecurity"}, ("security overview isolation patching",)),
 )
 
 
-def role_topics(role: str | None) -> tuple[str, ...]:
+def known_topics(role: str | None) -> tuple[str, ...]:
+    """What the job types in the table above look for, or ()."""
     words = set(re.findall(r"\w+", (role or "").lower()))
-    for names, topics in ROLE_TOPICS:
-        if words & names:
-            return topics
+    return next((topics for jobs, topics in ROLE_TOPICS if words & jobs), ())
+
+
+def role_topics(role: str | None) -> tuple[str, ...]:
+    if topics := known_topics(role):
+        return topics
     meaningful = [w for w in re.findall(r"\w+", (role or "").strip())
                   if w.lower() not in {"a", "an", "the", "of", "and", "for", "in", "to", "as"}]
     return (" ".join(meaningful),) if meaningful else ()
@@ -260,7 +301,8 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
         except TimeoutError:
             raise EngineError("internal", "Search timed out.") from None
 
-    queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
+    subject = " ".join(names(query)) if known_topics(role) else ""  # "launch review" says little to a search
+    queries = [query, *(f"{subject or query} {topic}" for topic in role_topics(role))]
     if extra := list_query(query):
         queries.append(extra)
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
