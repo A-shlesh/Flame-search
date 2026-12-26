@@ -7,8 +7,8 @@ import pytest
 
 from engine.models import EngineError, Hit
 from engine.sources import (
-    Encyclopedia, Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, known_pages,
-    list_query, named_by_results, names,
+    Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, in_english,
+    known_pages, list_query, named_by_results, names, seasons,
 )
 
 
@@ -106,7 +106,7 @@ def run(web, *queries, reply=lambda request: httpx.Response(404)):
     seen = []
 
     def handler(request):
-        if request.url.host in ("www.sec.gov", "api.nobelprize.org"):
+        if request.url.host in ("www.sec.gov", "api.nobelprize.org", "www.rfc-editor.org") and request.method == "GET":
             return httpx.Response(404)  # lists the registers read ahead of time
         seen.append(request)
         return reply(request)
@@ -233,3 +233,60 @@ def test_an_archived_copy_leads_to_the_live_page():
     copy = Hit("https://archive.test/web/20250101000000/https://fern.test/news", "Fern news")
     (hits,), _ = run(Web(copy), "Fern database connection pool")
     assert [hit.url for hit in hits] == [copy.url, "https://fern.test/news"]
+
+
+# --- seasons and translations ---
+
+
+@pytest.mark.parametrize(
+    "query, title",
+    [
+        ("2015-16 Fern League table Oakham points", "2015–16 Fern League"),
+        ("2012 Fern Cup season standings", "2012 Fern Cup season"),
+        ("1998 Tour de Fern final standings", "1998 Tour de Fern"),
+    ],
+)
+def test_season_titles(query, title):
+    assert title in seasons(query)
+
+
+def test_season_titles_need_a_question_about_the_table():
+    assert seasons("2012 Fern Cup ticket prices") == [] and seasons("2012 Winter Olympics medal table") == []
+
+
+def test_a_season_leads_to_its_article_without_a_paid_search():
+    web = Web()
+    (hits,), _ = run(web, "2015-16 Fern League table Oakham points", reply=wiki({"2015–16 Fern League": "x"}))
+    assert hits[0].title == "2015–16 Fern League" and web.asked == []
+
+
+def test_addresses_in_english():
+    assert in_english("https://fern.test/vi/news/1/") == ["https://fern.test/en/news/1/", "https://fern.test/news/1/"]
+    assert in_english("https://docs.fern.test/us_en/pump/")[0] == "https://docs.fern.test/pump/"
+    assert in_english("https://fern.test/en/news/") == in_english("https://fern.test/news/") == []
+
+
+def test_a_translated_page_is_replaced_if_the_english_one_exists():
+    def reply(request):
+        return httpx.Response(200 if request.url.path == "/en/news" else 404)
+
+    web = Web(Hit("https://fern.test/vi/news", "Tin"), Hit("https://fern.test/ja/only", "x"))
+    (hits,), _ = run(web, "Fern database news", reply=reply)
+    assert [hit.url for hit in hits] == ["https://fern.test/en/news", "https://fern.test/ja/only"]
+
+
+def test_a_busy_encyclopedia_still_gives_the_person_from_the_articles_source():
+    pages = {
+        "Fern Bridge": "{{Infobox|a={{b}}}}The ''Fern Bridge'' was designed by [[Ada B. Fernley]].<ref>x</ref>",
+        "Ada B. Fernley": "''Ada B. Fernley'' (3 May 1802 – 9 June 1880) was an engineer.",
+    }
+
+    def reply(request):
+        if request.url.path == "/w/index.php":
+            title = request.url.params["title"]
+            return httpx.Response(200, text=pages[title]) if title in pages else httpx.Response(404)
+        return httpx.Response(429, headers={"Retry-After": "20"})
+
+    web = Web()
+    (hits,), _ = run(web, "birth year of the designer of the Fern Bridge", reply=reply)
+    assert hits[0].title == "Ada B. Fernley" and web.asked == []

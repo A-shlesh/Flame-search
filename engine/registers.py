@@ -2,21 +2,24 @@
 
     hits = await Registers(client).find(query)
 
-Company filings (SEC), Nobel laureates, IANA registries and Python proposals. The lists are read
-whole and searched here, so the query itself is not sent to them.
+Company filings (SEC), Supreme Court opinions, Nobel prizes, internet standards, IANA registries and
+Python proposals. The lists are read whole and searched here, so the query itself is not sent to them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import csv
 import html
 import importlib.util
+import io
 import math
 import re
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable
+from datetime import date
 from urllib.parse import urljoin
 
 import httpx
@@ -51,24 +54,30 @@ class Registers:
 
     async def find(self, query: str) -> list[Hit]:
         """Pages the query clearly means, best first, or none. Never raises."""
-        if not self._ready:  # the long lists, so that later questions don't wait for them
-            self._ready = asyncio.create_task(self._get_ready())
+        self.warm()
         for asks, look_up in (
-            (FILING, self._filings), (NOBEL, self._laureates), (IANA, self._registries), (PROPOSAL, self._proposals),
+            (FIGURE, self._filings), (CASE, self._opinions), (NOBEL, self._laureates), (IANA, self._registries),
+            (PROPOSAL, self._proposals), (PROTOCOL, self._standards),
         ):
             if asks.search(query):
                 try:
-                    return await look_up(query)
+                    if found := await look_up(query):
+                        return found
                 except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-                    return []
+                    pass
         return []
+
+    def warm(self) -> None:
+        """Start reading the long lists, so that questions don't wait for them."""
+        if not self._ready:
+            self._ready = asyncio.create_task(self._get_ready())
 
     async def aclose(self) -> None:
         for task in filter(None, (self._ready, *self._reading.values())):
             task.cancel()
 
     async def _get_ready(self) -> None:
-        await asyncio.gather(self._companies(), self._people(), return_exceptions=True)
+        await asyncio.gather(self._companies(), self._people(), self._rfc_list(), return_exceptions=True)
 
     async def _read(self, url: str, parse: Callable[[httpx.Response], object]):
         """One page or list, kept for hours. A question that gives up doesn't stop the reading."""
@@ -101,12 +110,13 @@ class Registers:
 
     async def _filings(self, query: str) -> list[Hit]:
         companies = await self._companies()
-        if not (company := _company(query, companies)):
+        if QUARTER.search(query) or not (company := _company(query, companies)):
             return []
         cik = f"{company['cik_str']:010}"
         about = await self._read(f"https://data.sec.gov/submissions/CIK{cik}.json", lambda r: r.json()["filings"])
         days = sorted(filter(None, map(stamp, FULL_DATE.findall(query))))
         years = re.findall(r"(?<!\d)(?:FY ?)?((?:19|20)\d{2})\b", query)
+        years = years or [f"20{year}" for year in re.findall(r"\bFY ?(\d\d)\b", query, re.I)]
         if not (days or years):
             return []
         report = _annual_report(about["recent"], days, years)
@@ -116,6 +126,15 @@ class Registers:
             ):
                 older = await self._read(f"https://data.sec.gov/submissions/{part['name']}", lambda r: r.json())
                 report = _annual_report(older, days, years)
+        if not days and any(period_ends_early(day) for day, form in zip(
+            about["recent"]["reportDate"], about["recent"]["form"]) if form == "10-K"
+        ):
+            # A year that ends in January is named after either year, so ask how the company counts.
+            named = await self._read(
+                f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/Assets.json",
+                lambda r: _named_years(r.json()["units"]["USD"]),
+            )
+            report = _annual_report(about["recent"], [named.get(years[0], "")], years) or report
         if not report:
             return []
         number, filed, period, document = report
@@ -126,6 +145,33 @@ class Registers:
             # The statements are in the annual report to shareholders, attached to the 10-K.
             return [Hit(urljoin(folder, exhibit), f"{name}, Exhibit 13", date=filed)]
         return [Hit(folder + document, name, date=filed)]
+
+    # --- the Supreme Court ---
+
+    async def _opinions(self, query: str) -> list[Hit]:
+        """A recent opinion by its name or docket number. Older ones have a citation with an address."""
+        docket = re.search(r"\b(\d{2}-\d{1,4})\b", query)
+        years = [int(year) for year in re.findall(r"\b(20\d{2})\b", query)]
+        if docket and not years:
+            years = [2001 + int(docket[1][:2])]  # numbered in one term, decided in that or the next
+        now = date.today()
+        last = now.year if now.month >= 10 else now.year - 1  # a term starts in October
+        terms = [y for year in years for y in (year - 1, year)] or list(range(last, last - 8, -1))
+        lists = await asyncio.gather(
+            *(self._read(f"https://www.supremecourt.gov/opinions/slipopinion/{t % 100:02}", lambda r: _slips(r.text))
+              for t in dict.fromkeys(terms) if t <= last),
+            return_exceptions=True,
+        )
+        cases = [case for found in lists if isinstance(found, list) for case in found]
+        sides = set(_words(CASE.search(query)[1] or "")) if CASE.search(query) else set()
+        fits = [c for c in cases if (docket and c[0] == docket[1]) or (sides and sides <= set(_words(c[1])))]
+        if len({c[0] for c in fits}) != 1:
+            return []
+        number, name, link = fits[0]
+        return [
+            Hit(f"https://www.law.cornell.edu/supremecourt/text/{number}", f"{name}, No. {number}"),
+            Hit(urljoin("https://www.supremecourt.gov/", link), f"{name}, No. {number}"),
+        ]
 
     # --- Nobel prizes ---
 
@@ -144,6 +190,22 @@ class Registers:
         found = await self._read("https://www.iana.org/protocols", lambda r: _links(r.text, r"/assignments/"))
         return _best_title(query, found, "https://www.iana.org/")
 
+    def _rfc_list(self):
+        return self._read("https://www.rfc-editor.org/rfc-index.txt", _rfcs)
+
+    async def _standards(self, query: str) -> list[Hit]:
+        """The RFC that defines a status code, a header field or a protocol, if the query has no number."""
+        number = None
+        if re.search(r"\bHTTP\b", query):
+            codes, fields = await asyncio.gather(
+                self._read("https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv", _table),
+                self._read("https://www.iana.org/assignments/http-fields/field-names.csv", _table),
+            )
+            number = _defined_in(query, codes, fields)
+        if not number:
+            number = _standard(query, await self._rfc_list())
+        return [Hit(f"https://www.rfc-editor.org/rfc/rfc{number}.html", f"RFC {number}")] if number else []
+
     async def _proposals(self, query: str) -> list[Hit]:
         found = await self._read(
             "https://peps.python.org/api/peps.json",
@@ -155,7 +217,13 @@ class Registers:
 # --- annual reports ---
 
 FILING = re.compile(r"\bannual report|\b10[- ]?k\b", re.I)
-LEGAL = frozenset("the a of company corporation corp inc co plc ltd llc group holding".split())
+FIGURE = re.compile(
+    FILING.pattern + r"|(?=.*(?:\bFY ?\d{2}|\b(?:19|20)\d{2}\b)).*\b(?:net sales|net income|net loss|revenues?|earnings"
+    r"|operating (?:income|loss|margin)|segments?|total assets|liabilities|inventor(?:y|ies)|goodwill|cash flows?"
+    r"|gross (?:margin|profit)|capital expenditures?|research and development|r&d|shares outstanding|dividends?)\b", re.I
+)
+QUARTER = re.compile(r"\b(?:first|second|third|fourth) quarter\b|\bQ[1-4]\b|\b10-?Q\b|\bquarterly\b", re.I)
+LEGAL = frozenset("the a of company corporation corp inc co com plc ltd llc group holding new de ag nv sa".split())
 
 
 def issuer(query: str) -> list[str]:
@@ -176,6 +244,11 @@ def _company(query: str, companies: list[dict]) -> dict | None:
         if named and re.search(rf"\b{re.escape(named['ticker'])}\b", query):
             return named
     fits = [c for c in companies if set(asked) <= set(_words(c["title"]))]
+    if not fits:  # "Fern widget net sales 2023": the name is followed by what is asked
+        capitals = {w for name in re.findall(r"\b[A-Z][\w&-]*", query) for w in _words(name)}
+        named = [(set(_words(c["title"])) - LEGAL, c) for c in companies]
+        named = [(words, c) for words, c in named if words and words <= capitals and asked[0] in words]
+        return max(named, key=lambda pair: len(pair[0]), default=(None, None))[1]
     return min(fits, key=lambda c: len(set(_words(c["title"])) - set(asked) - LEGAL), default=None)
 
 
@@ -193,6 +266,19 @@ def _annual_report(filings: dict, days: list[str], years: list[str]) -> tuple[st
     return next((tuple(row) for row in rows if row[2][:4] == years[0]), None)
 
 
+def period_ends_early(day: str) -> bool:
+    return day[5:7] in ("01", "02")
+
+
+def _named_years(facts: list[dict]) -> dict[str, str]:
+    """The company's own name for each fiscal year -> the day it ended."""
+    ends: dict[str, tuple[str, str]] = {}
+    for fact in facts:
+        if fact.get("form") == "10-K" and fact["end"] > ends.get(fact["accn"], ("", ""))[0]:
+            ends[fact["accn"]] = fact["end"], str(fact["fy"])
+    return {year: end for end, year in ends.values()}
+
+
 def _annual_exhibit(index: str) -> str | None:
     """The address of Exhibit 13 in a filing's list of documents."""
     for row in re.findall(r"<tr.*?</tr>", index, re.S | re.I):
@@ -202,11 +288,26 @@ def _annual_exhibit(index: str) -> str | None:
     return None
 
 
+# --- the Supreme Court ---
+
+CASE = re.compile(
+    r"([A-Z][\w.'’-]*,? v\.? (?:[A-Z][\w.'’-]*))|\bSupreme Court\b.*\b\d{2}-\d{1,4}\b|\b(?:No\.|docket)\s*\d{2}-\d{1,4}\b"
+)
+
+
+def _slips(page: str) -> list[tuple[str, str, str]]:
+    """(docket number, name, link) of the opinions of one term."""
+    rows = re.findall(
+        r">\s*(\d{2}-\d{1,4}|\d{2}A\d+|\d+, Orig\.)\s*</td>\s*<td[^>]*>\s*<a href='([^']+)'.*?>([^<]+)</a>", page, re.S
+    )
+    return [(number, html.unescape(name).strip(), link) for number, link, name in rows]
+
+
 # --- Nobel prizes ---
 
 NOBEL = re.compile(r"\bnobel\b", re.I)
 FIELDS = {  # words of a question -> the field in the prize's own addresses
-    "physics": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
+    "physics": "physics", "physic": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
     "literature": "literature", "peace": "peace", "economic": "economic-sciences", "economics": "economic-sciences",
 }
 VAGUE = frozenset(
@@ -214,6 +315,7 @@ VAGUE = frozenset(
     "biography history name effect discovery work person the a an and of in for to by at on with who when which".split()
 )
 WOMAN = frozenset("woman women female mother daughter she her".split())
+SHARES = frozenset("who which what part share shared portion half third quarter received won win split between how".split())
 MAN = frozenset("man men male father son husband he his".split())
 
 
@@ -245,7 +347,7 @@ def _winners(query: str, people: list[dict]) -> list[Hit]:
     field = next((FIELDS[w] for w in words if w in FIELDS), None)
     asked -= set(FIELDS)
     gender = "female" if asked & WOMAN and not asked & {"male"} else "male" if asked & MAN else None
-    asked -= WOMAN | MAN
+    asked -= WOMAN | MAN | SHARES
     years = {w for w in asked if re.fullmatch(r"(?:19|20)\d\d", w)}
     fits = [
         p for p in people
@@ -263,6 +365,10 @@ def _winners(query: str, people: list[dict]) -> list[Hit]:
         return sum(math.log(1 + len(people) / counts[w]) for w in person["words"] & (asked - years))
 
     ranked = sorted(fits, key=worth, reverse=True)
+    if field and len(years) == 1 and fits and not worth(ranked[0]):
+        # Who won or shared it: the page of the whole prize gives each part.
+        name = ranked[0]["prizes"][0][1].replace("-", " ").title()
+        return [Hit(f"https://www.nobelprize.org/prizes/{field}/{min(years)}/summary/", f"The Nobel Prize {min(years)}: {name}")]
     if not ranked or not (years and len(fits) <= 3 or worth(ranked[0]) >= 0.6 * math.log(1 + len(people))):
         return []
     best = [p for p in ranked[:4] if worth(p) == worth(ranked[0])]
@@ -279,6 +385,74 @@ def _winners(query: str, people: list[dict]) -> list[Hit]:
     if len(best) == 1 and best[0]["article"]:
         hits.append(Hit(best[0]["article"], best[0]["name"]))
     return hits
+
+
+# --- internet standards ---
+
+PROTOCOL = re.compile(
+    r"^(?!.*\bRFC ?\d)(?=.*\b(?:protocol|headers?|status|frames?|handshake|record types?|methods?|standard|specification"
+    r"|response codes?|grant|cookies?)\b).*\b(?:HTTP(?:/[\d.]+)?|TLS|DNS|DNSSEC|SMTP|IMAP|WebSocket|OAuth|QUIC|SSH|FTP|BGP|DHCP"
+    r"|IPv[46]|TCP|UDP|JSON|JWT|URI|SIP|LDAP|NTP|MQTT|ICMP|TOTP|HMAC)\b", re.I
+)
+
+
+RFC = re.compile(r"\bRFC ?(\d+)|\brfc(\d+)bis\b")  # or the one a finished draft will replace
+FULL_NAMES = {  # protocols whose standard doesn't give the short name in its title
+    "smtp": "simple mail transfer", "imap": "internet message access", "bgp": "border gateway 4",
+    "dhcp": "dynamic host configuration", "ntp": "network time",
+}
+
+
+def _table(reply: httpx.Response) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(reply.text)))[1:]
+
+
+def _defined_in(query: str, codes: list[list[str]], fields: list[list[str]]) -> str | None:
+    """The RFC registered for a status code, by number or name, or for a header field in the query."""
+    spaced = f" {' '.join(re.findall(r'[\w-]+', query.lower()))} "
+    for number, name, reference, *_ in codes:
+        exact = re.search(rf"\b{number}\b", query) if number.isdigit() else None
+        if (exact or len(name) > 8 and f" {name.lower()} " in spaced) and (found := RFC.search(reference)):
+            return found[1] or found[2]
+    named = [row for row in fields if f" {row[0].lower()} " in spaced and (len(row[0]) > 3 or row[0] in query)]
+    for row in sorted(named, key=lambda row: -len(row[0])):
+        if found := RFC.search(" ".join(row)):
+            return found[1] or found[2]
+    return None
+
+
+def _rfcs(reply: httpx.Response) -> list[tuple[str, frozenset[str]]]:
+    """(number, words of the title) of the standards in force, newest first."""
+    found = []
+    for entry in re.split(r"\n\s*\n", reply.text):
+        entry = " ".join(entry.split())
+        match = re.match(r"(\d{4}) (.+?)\. (?:[A-Z]\.|\w+ \w+\. )", entry)
+        if not match or "Obsoleted by" in entry or not re.search(r"Status: (?:PROPOSED|DRAFT|INTERNET) STANDARD", entry):
+            continue
+        # "Transport Layer Security (TLS)" is asked for as "TLS".
+        title = match[2]
+        found.append((match[1].lstrip("0"), frozenset(_words(re.sub(r"\([^)]*\)", "", title))) - TITLE_FILLER))
+        for short in re.findall(r"\(([A-Z][\w-]*)\)", title):
+            letters = len(re.findall(r"[A-Z]", short))
+            title = re.sub(rf"(?:[\w-]+ ){{1,{letters}}}\({short}\)", short, title)
+        if title != match[2]:
+            found.append((match[1].lstrip("0"), frozenset(_words(title)) - TITLE_FILLER))
+    return found[::-1]
+
+
+TITLE_FILLER = frozenset("the a an and of in for to by with from version using protocol".split())
+
+
+def _standard(query: str, standards: list[tuple[str, frozenset[str]]]) -> str | None:
+    """The newest standard whose title stands whole in the query, the longest title first."""
+    asked = set(_words(query))
+    asked |= {word for short in asked & FULL_NAMES.keys() for word in FULL_NAMES[short].split()}
+    marked = set(_words(" ".join(re.findall(r"(?<![\w-])[A-Z]\w*[A-Z]\w*(?![\w-])", query))))  # TLS, WebSocket
+    fits = [
+        (len(words & asked), -len(words - asked), int(number)) for number, words in standards
+        if words and (words <= asked and (len(words) > 1 or words <= marked) or len(words & asked) > max(2, 0.74 * len(words)))
+    ]
+    return str(max(fits)[2]) if fits else None
 
 
 # --- lists of titles ---
