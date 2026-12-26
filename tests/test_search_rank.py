@@ -1,0 +1,123 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from engine.config import Settings
+from engine.models import Document, EngineError, Hit, QueryContext, Slice
+from engine.rank import bm25, rank_hits, rank_slices
+from engine.safety import check
+from engine.search import TavilyProvider, build_search_url, make_provider
+
+KEY = "tvly-secret"
+
+
+def tavily(handler, key=KEY, age=None):
+    async def run():
+        provider = TavilyProvider(key, httpx.MockTransport(handler))
+        try:
+            return await provider.search("ferry times", 20, age)
+        finally:
+            await provider.aclose()
+
+    return asyncio.run(run())
+
+
+def test_tavily_request_and_reply():
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        results = [
+            {"url": "https://a.test/x#y", "title": "A", "content": "c", "published_date": "2026-01-02"},
+            {"url": "https://a.test/x", "title": "Duplicate"},
+            {"url": "ftp://b.test", "title": "Bad"},
+            {"url": "https://c.test/", "title": None, "published_date": None},
+        ]
+        return httpx.Response(200, json={"results": results})
+
+    hits = tavily(handler, age=30)
+    assert hits == [Hit("https://a.test/x", "A", "c", "2026-01-02"), Hit("https://c.test/", "c.test")]
+    assert sent[0].headers["authorization"] == f"Bearer {KEY}"
+    body = json.loads(sent[0].content)
+    assert set(body) == {"query", "max_results", "include_published_date", "start_date"}
+
+
+def drop(request):
+    raise httpx.ConnectError(f"failed with {KEY}")
+
+
+@pytest.mark.parametrize(
+    "handler, key",
+    [
+        (lambda r: httpx.Response(401, text=KEY), KEY),
+        (lambda r: httpx.Response(429), KEY),
+        (lambda r: httpx.Response(200, text="<html>"), KEY),
+        (drop, KEY),
+        (drop, ""),
+        (drop, "bad\nkey"),
+        (drop, "clé"),
+    ],
+)
+def test_tavily_failures_are_clean(handler, key):
+    with pytest.raises(EngineError) as caught:
+        tavily(handler, key)
+    assert caught.value.code == "internal" and KEY not in caught.value.message
+
+
+def test_provider_is_chosen_by_name_and_key_stays_hidden():
+    settings = Settings(tavily_api_key=KEY)
+    assert isinstance(make_provider(settings), TavilyProvider)
+    assert KEY not in repr(settings)
+    with pytest.raises(SystemExit):
+        make_provider(Settings(search_provider="nope"))
+
+
+@pytest.mark.parametrize(
+    "template, url",
+    [
+        ("https://a.test/s?q={query}", "https://a.test/s?q=a%26b%20c"),
+        ("https://a.test/s?q=", "https://a.test/s?q=a%26b+c"),
+        ("https://a.test/s?lang=en&term=", "https://a.test/s?lang=en&term=a%26b+c"),
+        ("https://a.test/s", "https://a.test/s?q=a%26b+c"),
+        ("https://a.test/s?page=1", "https://a.test/s?page=1&q=a%26b+c"),
+        ("https://a.test/s?q=ready", "https://a.test/s?q=ready"),
+    ],
+)
+def test_search_url_forms(template, url):
+    assert build_search_url(template, "a&b c") == url
+
+
+def test_bm25_prefers_the_matching_text():
+    scores = bm25("when does the ferry leave", ["the the the when", "Ferries and a ferry leave", "x"])
+    assert scores[1] > scores[0] == scores[2] == 0
+    assert bm25("x", []) == [] and bm25("", ["a"]) == [0]
+
+
+def test_hits_are_ranked_with_a_reason_and_neutral_trust():
+    hits = [Hit("u1", "Roses", "Soil."), Hit("u2", "News", "Hello. The ferry leaves at 9. Bye.")]
+    top = rank_hits([hits[0], hits[0], hits[1]], QueryContext("ferry leaves"))[0]
+    assert (top.hit.url, top.why, top.trust) == ("u2", "The ferry leaves at 9.", 0.5)
+
+
+def test_a_matching_page_title_does_not_lift_a_tiny_slice():
+    tiny = Slice("a", "section", "Kettle descaling", ("Kettle descaling",), "Skip to content")
+    path = ("Kettle descaling", "Method")
+    real = Slice("b", "section", "Method", path, "To descale the kettle, boil vinegar. " * 9)
+    assert rank_slices([tiny, real], "kettle descaling")[0] is real
+
+
+@pytest.mark.parametrize(
+    "text, walled",
+    [
+        ("Log in to view 14 replies.", True),
+        ("You must be logged in to read this thread.", True),
+        ("Please log in.", True),
+        ("Please log in to leave a comment. " + "Public words. " * 200, False),
+        ("Log in to comment.", False),
+    ],
+)
+def test_login_wall_wording(text, walled):
+    doc = Document("u", 200, "t", None, (Slice("a", "section", "t", ("t",), text),))
+    assert [w.code for w in check(doc)] == (["login_required"] if walled else [])
