@@ -303,6 +303,43 @@ def test_a_named_section_that_was_split_opens_whole(reader):
     assert found.text == f"{first.text}\n{more.text}"
 
 
+def site(title, body):
+    return extract(FetchedPage("https://site.test/page", 200, "text/html", f"<title>{title}</title>{body}"))
+
+
+def test_the_date_asked_for_is_added_to_a_long_first_paragraph(reader):
+    lead = "The Tarn Museum is a museum in Dorn, housed in a station built from 1898 to 1900. " + "It holds many paintings. " * 40
+    more = f"<h2>Collection</h2><p>In 1952 a store opened nearby. {LONG}</p><h2>History</h2><p>Work took years. The museum was officially opened in December 1986 by the mayor. {LONG}</p>"
+    opened = first_of(article("Tarn Museum", lead, more), "Tarn Museum officially opened as museum year history")
+    assert "The museum was officially opened in December 1986 by the mayor." in opened
+    assert len(opened) < 1100 and "In 1952" not in opened
+
+
+def test_an_announcement_comes_before_a_list_of_other_news(reader):
+    news = "".join(f"<p>Tool {v}.0.0 Released. Posted on {d} Dec 2026.</p>" for v, d in ((4, 1), (5, 2), (6, 3)))
+    raw = site("Tool 3.3.0 Released", f"<h1>Tool 3.3.0 Released</h1><p>Posted on 25 Dec 2023</p><p>We are pleased to announce Tool 3.3.0. {LONG}</p><h2>Recent News</h2>{news}<h2>Fixes</h2><p>{LONG * 9}</p>")
+    opened = first_of(raw, "previous to newest Tool 3.x initial stable release as of January 31 2025")
+    assert "25 Dec 2023" in opened and "2026" not in opened
+
+
+def test_what_holds_from_which_version_is_shown_together(reader):
+    raw = site("Generic lists", f"<h1>Generic lists</h1><p>{LONG * 9}</p><h2>Annotations</h2><p>{LONG} Starting with Harbour 3.7, annotations can name list types directly. {LONG}</p><h2>Runtime</h2><p>{LONG} Starting with Harbour 3.9, list types work at runtime. {LONG}</p>")
+    opened = first_of(raw, "generic list types runtime version and annotations")
+    assert "Harbour 3.7" in opened and "Harbour 3.9" in opened and len(opened) < 400
+
+
+def test_a_general_question_gets_the_main_limits_prices_or_safeguards(reader):
+    rows = lambda *lines: "<table>" + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in line) + "</tr>" for line in lines) + "</table>"
+    limits = site("Pier quotas", f"<h1>Pier quotas</h1><h2>Micro piers</h2>{rows(('Resource', 'Quota'), ('Memory allocated across all micro piers', '800 GB'), ('Longest name', '9 letters'))}<h2>Functions</h2>{rows(('Resource', 'Quota'), ('Function memory', '10 GB'), ('Function timeout', '15 minutes'), ('Tags', '50'))}<p>{LONG * 9}</p>")
+    opened = first_of(limits, "Pier launch review")
+    assert "Function memory | 10 GB" in opened and "Function timeout | 15 minutes" in opened and "micro" not in opened
+    prices = site("Pier pricing", f"<h1>Pier pricing</h1><p>Pay for what you use. {LONG}</p><h2>Example 1</h2><p>The request price is $0.20 per million requests and the free tier provides 1 million requests per month.</p><p>{LONG * 9}</p>")
+    assert "$0.20 per million requests" in first_of(prices, "Pier launch review")
+    safety = site("Pier security", f"<h1>Pier security</h1><p>{LONG * 9}</p><h2>Design</h2><p>Each customer runs in an isolated process of its own.</p><h2>Updates</h2><p>We apply security patches within 24 hours.</p>")
+    opened = first_of(safety, "Pier launch review")
+    assert "isolated process" in opened and "within 24 hours" in opened
+
+
 # --- the model ---
 
 

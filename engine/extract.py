@@ -14,7 +14,7 @@ import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from itertools import zip_longest
 from urllib.parse import unquote, urlsplit
@@ -261,7 +261,7 @@ NAMED = re.compile(
     r"((?i:title|book|part|schedule|appendix|chapter|article|section|sec\.|§§?))"
     r"\s*(?:\d|[IVXLC]+\b)"
 )
-NUMBERED = re.compile(r"(\d{1,3}(?:\.\d{1,3})*)(?:\.|(?<=\.\d)|(?<=\.\d\d))\s+[^\W\d_]")
+NUMBERED = re.compile(r"(\d{1,3}(?:\.\d{1,3})*)(?:\.|(?<=\.\d)|(?<=\.\d\d))\s+[\"“]?[^\W\d_]")
 NUMBERED_NAME = re.compile(r"[A-Z]\w+ No\. \d+$")  # "Circular No. 7"
 ROMAN = re.compile(r"[IVXLC]{1,6}\.\s+\S")
 NUMBERED_PARAGRAPH = re.compile(
@@ -807,11 +807,17 @@ class _HtmlReader:
         return True
 
 
+PRINTED = 20_000  # characters; a page with this much text in <pre>, and little else, is plain text
+
+
 def _extract_html(page: FetchedPage) -> Document:
     tree = LexborHTMLParser(page.text)
     title_node = tree.css_first("title")
     title = " ".join(title_node.text().split()) if title_node else ""
     title = title or urlsplit(page.url).hostname or ""
+    printed = "\n".join(node.text() for node in tree.css("pre"))
+    if len(printed) > PRINTED and tree.body and len(printed) > 0.8 * len(tree.body.text()):
+        return _extract_text(replace(page, text=printed))  # such as an old standard
     main = tree.css_first("main, [role=main]")
     has_main = main is not None and len(_one_line(main.text(separator=" "))) >= 200
     builder = SliceBuilder(title)
@@ -856,11 +862,15 @@ def _text_table(text: str) -> tuple[str, str, list[str], str] | None:
     return "\n".join(lines[: rule - 1]), rows[0], rows[2:], "\n".join(lines[end:])
 
 
+PAGE_BREAK = re.compile(r"\n+[^\n]*\[Page \d+\][ \t]*\n[\f\s]*(?:[^\n]*\b(?:19|20)\d\d[ \t]*\n)?\s*?(?=\n|   )")
+
+
 def _extract_text(page: FetchedPage) -> Document:
     parts = urlsplit(page.url)
     title = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]) or parts.hostname or ""
     builder = SliceBuilder(title, joiner="\n\n")
-    for paragraph in re.split(r"\n\s*?\n", page.text[:MAX_TEXT].replace("\r\n", "\n")):
+    text = PAGE_BREAK.sub("\n", page.text[:MAX_TEXT].replace("\r\n", "\n"))
+    for paragraph in re.split(r"\n\s*?\n", text):
         text = paragraph.strip("\n").rstrip()
         if not text.strip():
             continue

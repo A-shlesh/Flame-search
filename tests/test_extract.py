@@ -411,6 +411,14 @@ def test_text_stays_above_the_table_it_introduces():
     assert [item.text for item in doc.slices] == ["From May.", "Day | Fare\nSunday | 4", "In pounds."]
 
 
+def test_printed_standard_in_one_block_gets_its_sections_and_no_page_breaks():
+    filler = "\n\n".join(f"   Rule {i} says that ships keep to the right side of the harbour." for i in range(400))
+    text = f"1.  Scope\n\n{filler}\n\n2.  \"exp\" Claim\n\n   The master must wait until the\n\n\n\nRoe    Standard    [Page 7]\n\f\nRFC 1    Harbour    May 2015\n\n   tide has turned.\n"
+    doc = html(f"<body><pre>{text}</pre></body>")
+    last = doc.slices[-1]
+    assert last.path[-1] == '2.  "exp" Claim' and "[Page 7]" not in last.text and "May 2015" not in last.text
+
+
 def test_table_in_markdown_is_a_table():
     source = "# Limits\n\nPer plan:\n| Limit | Free | Paid |\n| --- | --- | --- |\n| Memory | 1 MB | 8 MB |\n"
     doc = extract(FetchedPage("https://a.test/x.md", 200, "text/markdown", source))
