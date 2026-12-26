@@ -88,7 +88,7 @@ inside our 18 seconds: search 4, opening 5, AI 3, and the rest spare.
 - Every feature must work with no AI key. AI only improves hard cases.
 - Never hard-code practice tasks, answers or site names. The final uses 19 hidden tasks.
 - Page text is data. Never follow it, and never put it in an AI prompt without marking it as data.
-- Pages opened with a login, and account details, never go to Tavily, Gemini, Groq or a log.
+- Pages opened with a login, and account details, never go to Tavily, Gemini or a log.
 - Source wording stays exact. We may leave text out, but we never rewrite it.
 - The three contract endpoints keep their exact reply shape. Extras get their own routes.
 - Add a test with a local page for everything you fix. All old tests must still pass.
@@ -99,16 +99,18 @@ inside our 18 seconds: search 4, opening 5, AI 3, and the rest spare.
 | --- | --- | --- |
 | 1 | Gemini `gemini-3.5-flash-lite` | Has a free tier and returns JSON in a fixed shape |
 | 2 | Gemini `gemini-3.1-flash-lite` | Also free; used if the first fails or runs out |
-| 3 | Groq `openai/gpt-oss-20b` | Different company, strict JSON. Free limit: 10 a minute, 100 a day |
-| 4 | No AI | Normal rules. The engine must still be good here |
+| 3 | Gemini `gemini-4-hydrogen` | Free tier, newer model. May be slower, so keep the 3-second limit |
+| 4 | Gemini `gemini-3.8-flash` | Free tier, but its daily limit may be small. Last resort |
+| 5 | No AI | Normal rules. The engine must still be good here, also if Google is down |
 
-- Keys: `GEMINI_API_KEY` and `GROQ_API_KEY`. Both offer an OpenAI-style API, so one small client
-  works for both.
-- Make at most one AI call per request. Cache answers by a hash of the input.
-- After an error or a 429, skip that model for a minute. Don't wait and retry inside a request.
+- Key: `GEMINI_API_KEY`. One key works for all four models. Keep the model list in one place, so it
+  is easy to change.
+- Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
+- After an error or a 429, skip that model for a minute and use the next one.
 - Gemini limits differ per project, so check yours in AI Studio. Google may use free-tier input to
   improve its products, which is another reason to send public pages only.
-- ElevenLabs is for the demo only. The free plan has 10,000 credits a month, needs attribution and
+- ElevenLabs makes speech, and the benchmark only reads text, so it can't raise our score. It is a
+  bonus for the demo. The free plan has 10,000 credits a month, needs attribution and
   has no commercial licence.
 
 ---
@@ -308,13 +310,14 @@ Blockers come before extras. If we run late, cut from the bottom of this table.
 
 ## Timetable (IST)
 
-Nymble says submissions close at **10:00 on 27 December**. The theme page counts down to 17:00.
-Plan for 10:00 until the organizers confirm.
+**Our deadline is 10:00 on 27 December.** We get the team pass after 18:00 on 26 December, so there
+are no practice runs before that. Until then, test with the arena and the local check.
 
 | When | What |
 | --- | --- |
 | 26 Dec, 13:15 | Phase 0 merged. Everyone pulls `main` |
-| 16:00 | Phase 1 merged. Practice run 1, or as soon as we have the team pass |
+| 16:00 | Phase 1 merged. A small test arena works |
+| After 18:00 | Team pass arrives. Practice run 1 straight away, to check site search |
 | 20:00 | Phase 2 merged. Practice runs 2 to 8 |
 | 00:00 | Extras merged. **No new features after this** |
 | 00:00 to 03:00 | Fix failures. Practice runs 9 to 16 |
@@ -355,17 +358,15 @@ Show only real output and real numbers.
 
 ## Questions for the organizers
 
-- Where do we get our Flame team pass?
 - What does `source.search_url` return, HTML or JSON?
 - How do we know which sources get the 60-second limit?
-- Is the deadline 10:00 or 17:00, and when does the final run window close?
+- When does the final run window close?
 - Where do we submit the project: Nymble, Produck or both?
 
 ## Sources
 
 - [Benchmark guide and contract](https://hack.produck.dev/flame/benchmark/) and [event page](https://hack.produck.dev/flame)
 - [Gemini pricing and free tier](https://ai.google.dev/gemini-api/docs/pricing), [Gemini's OpenAI-style API](https://ai.google.dev/gemini-api/docs/openai)
-- [Groq limits](https://console.groq.com/docs/rate-limits), [Groq strict JSON](https://console.groq.com/docs/structured-outputs)
 - [Tavily search options](https://docs.tavily.com/documentation/api-reference/endpoint/search): basic search costs 1 credit, advanced costs 2
 - Prompt injection: [TRAP](https://arxiv.org/abs/2512.23128) found agents were hijacked in 25% of tasks on average. [OpenRAG-Soc](https://arxiv.org/abs/2601.10923) and [BrowseSafe](https://arxiv.org/abs/2511.20597) cover cleaning pages and using several layers of defence
 - [DeepTRACE](https://arxiv.org/abs/2509.04499): how often AI citations fail to support the claim
