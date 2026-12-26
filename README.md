@@ -6,7 +6,7 @@ An HTTP engine that hands an agent the right piece of the right page. It impleme
 | Call | Gives back |
 | --- | --- |
 | `POST /find` | Up to 10 sources, best first |
-| `POST /inspect` | A page's outline: up to 200 sections and tables with token counts, best match first |
+| `POST /inspect` | A page's outline with token counts, best match first. Long pages list the best matches and the main sections |
 | `POST /open` | One slice: its heading path, then the source's exact words |
 
 This is the base. It leads with blocker 1 (whole pages come back) and leaves hooks for the rest.
@@ -77,6 +77,12 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 ## Rules the code relies on
 
 - Slice IDs come from the page only, never the query, so `/open` works after a restart.
+- Clutter (menus, cookie notices, footer links) is left out of slices but kept in
+  `doc.hidden_text`, so safety checks still see it. Notices such as "outdated", "suspended" or
+  "sign in to view" always stay.
+- Text that might be clutter is kept with `slice.minor = True` and listed a little lower.
+- List items, table rows, code blocks and quotes stay whole. One over about 1,000 tokens can be cut
+  between its paragraphs, and anything over 40,000 characters has to be.
 - Page text is data. Nothing in it is ever followed.
 - Every connection passes the address check in `GuardedBackend`, redirects included. A browser
   or login hook makes its own connections, so it must apply the same check.
@@ -84,7 +90,19 @@ The names are in [TEAM_PLAN.md](TEAM_PLAN.md) under "Phase 0". Stand-ins exist f
 - Raise `EngineError` for failures the caller should see, without secrets or page text in it.
 - Never hard-code benchmark tasks, answers or site names.
 
+## Token savings
+
+`tests/test_answers.py` plays an agent on 12 kinds of local pages: it reads the outline, then opens
+slices in order until one holds the exact answer. To print the table:
+
+```bash
+.venv/bin/python -m tests.test_answers
+```
+
 ## Known limits
+
+- Notices are recognised in English only. In other languages, one inside a menu or a footer link
+  can be left out as clutter.
 
 - Token counts are estimates (about four bytes per token).
 - The contract allows 60 seconds for "designated large sources", but requests don't mark them,
