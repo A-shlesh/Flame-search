@@ -5,7 +5,7 @@
 A slice ID depends only on the page (kind, heading path, position among equal paths),
 never on the query, so /open can rebuild it after a restart.
 Clutter is left out of slices but kept in doc.hidden_text, so safety checks still see it.
-Hooks: add an entry to EXTRACTORS for a new content type (PDF, chart data).
+Hook: add an entry to EXTRACTORS for a new content type. PDFs are read by pdf.py.
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import zip_longest
 from urllib.parse import unquote, urlsplit
 
 from selectolax.lexbor import LexborHTMLParser
 
+from .charts import Chart, describe, draws_chart, read_scripts, read_svg
 from .models import Document, EngineError, FetchedPage, Slice
 
 # --- sizes ---
@@ -149,7 +151,7 @@ ABBREVIATIONS = set(
 
 
 @dataclass(frozen=True)
-class _Block:
+class Block:
     text: str
     whole: bool = False  # never cut inside: list items, quotes, code, table rows
     joined: bool = False  # stays with the block before it
@@ -205,7 +207,7 @@ def _chop(text: str) -> list[str]:
     return [*parts, text]
 
 
-def _units(blocks: list[_Block], joiner: str) -> list[str]:
+def _units(blocks: list[Block], joiner: str) -> list[str]:
     """Pieces that must each stay in one slice. A quote stays with what introduces it."""
     units: list[str] = []
     before = ""
@@ -226,8 +228,9 @@ def _pack(units: list[str], joiner: str, header: str = "") -> list[str]:
     """Join units into parts of about SLICE_CHARS. `header` is repeated in each part."""
     parts: list[list[str]] = []
     size = 0
+    limit = max(SLICE_CHARS, 2 * len(header))
     for unit in units:
-        if not parts or size + len(unit) > SLICE_CHARS:
+        if not parts or size + len(unit) > limit:
             parts.append([header] if header else [])
             size = len(header)
         parts[-1].append(unit)
@@ -254,7 +257,7 @@ NUMBERED_PARAGRAPH = re.compile(
 PARAGRAPH_LEVEL = 9
 
 
-def _heading_line(line: str) -> tuple[int, str] | None:
+def heading_line(line: str) -> tuple[int, str] | None:
     """(level, text) if a short line reads like "Article 5", "2.1. Scope" or "IV. Costs"."""
     if len(line) > 100 or "\n" in line:
         return None
@@ -271,7 +274,7 @@ def _heading_line(line: str) -> tuple[int, str] | None:
     return None
 
 
-def _paragraph_number(text: str) -> str | None:
+def paragraph_number(text: str) -> str | None:
     """The number of a numbered paragraph, such as "12." in a judgment."""
     found = NUMBERED_PARAGRAPH.match(text.lstrip()) if len(text) >= 150 else None
     return found.group(1) if found else None
@@ -285,16 +288,17 @@ def _first_words(text: str) -> str:
     return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS].rsplit(" ", 1)[0] + "…"
 
 
-class _Builder:
+class SliceBuilder:
     """Collects headings and blocks in page order and turns them into slices."""
 
     def __init__(self, page_title: str, joiner: str = "\n"):
         self.slices: list[Slice] = []
         self.headings: list[tuple[int, str]] = []
         self.minor = False  # what follows is probably not the page's main content
-        self._page_title = page_title[:MAX_HEADING_CHARS]
+        self.pages = ""  # in a PDF: "page 3" or "pages 3–4", shown in titles and paths
+        self.page_title = page_title[:MAX_HEADING_CHARS]
         self._joiner = joiner
-        self._blocks: list[_Block] = []
+        self._blocks: list[Block] = []
         self._bare = False  # the last heading has no text of its own yet
         self._loose: list[str] = []  # headings that never got any text
         self._loose_path: tuple[str, ...] = ()
@@ -309,15 +313,15 @@ class _Builder:
         self.headings.append((level, text[:MAX_HEADING_CHARS]))
         self._bare = True
 
-    def block(self, block: _Block) -> None:
+    def block(self, block: Block) -> None:
         self._blocks.append(block)
         self._bare = False
 
-    def table(self, caption: str, lines: list[str], header: str) -> None:
+    def table(self, caption: str, lines: list[str], header: str, kind: str = "table") -> None:
         path = self._path()
         name = caption or (self.headings[-1][1] if self.headings else "")
         parts = _pack([piece for line in lines for piece in _chop(line)], "\n", header)
-        self._add("table", (*path, caption) if caption else path, name, parts, self.minor)
+        self._add(kind, (*path, caption) if caption else path, name, parts, self.minor)
         self._bare = False
 
     def flush(self) -> None:
@@ -342,9 +346,9 @@ class _Builder:
 
     def _path(self) -> tuple[str, ...]:
         path = tuple(text for _, text in self.headings)
-        if not self._page_title or any(level == 1 for level, _ in self.headings):
-            return path
-        return (self._page_title, *path)
+        if self.page_title and not any(level == 1 for level, _ in self.headings):
+            path = (self.page_title, *path)
+        return (*path, self.pages) if self.pages else path
 
     def _keep_bare_heading(self) -> None:
         """A heading without text would vanish, so keep it as a line under its parent."""
@@ -359,12 +363,15 @@ class _Builder:
         identity = "\0".join((kind, *path))
         self._seen[identity] += 1
         digest = hashlib.sha256(f"{identity}\0{self._seen[identity]}".encode()).hexdigest()[:10]
+        if page := re.search(r"\d+", self.pages):
+            digest = f"p{page.group()}-{digest}"  # /open reads a PDF only up to this page
         for number, text in enumerate(parts, 1):
             title = name[:MAX_HEADING_CHARS]
             if not name:
                 title = _first_words(text)
             elif len(parts) > 1:
                 title = f"{_first_words(name)}: {_first_words(text)}"
+            title += f" ({self.pages})" if self.pages else ""
             slice_id = f"{kind[0]}-{digest}" + (f"-{number}" if number > 1 else "")
             self.slices.append(Slice(slice_id, kind, title, path, text, minor))
 
@@ -379,10 +386,25 @@ def _span(cell, name: str) -> int:
         return 1
 
 
-def _table(node, removed: list[str]) -> tuple[str, list[list[str]], bool] | None:
-    """(caption, rows, first row is a header), or None for tables used only as layout."""
+def _header(rows: list[list[str]], marked: int) -> list[str]:
+    """One name per column. Names above each other are joined: "2025 / Price"."""
+    if not marked:  # the page doesn't say, but names without digits over numbers are clear
+        first, rest = rows[0], [cell for row in rows[1:] for cell in row[1:]]
+        has_names = not any(re.search(r"\d", cell) for cell in first) and all(first[1:])
+        with_digits = sum(bool(re.search(r"\d", cell)) for cell in rest)
+        marked = int(has_names and 2 * with_digits > len(rest))
+    columns = zip_longest(*rows[:marked], fillvalue="")
+    return [" / ".join(dict.fromkeys(filter(None, names))) for names in columns]
+
+
+def _table(node, removed: list[str]) -> tuple[str, list[str], list[list[str]]] | None:
+    """(caption, column names, rows), or None for tables used only as layout.
+
+    A merged cell is written in every row and column it covers.
+    """
     caption, rows, dropped = "", [], []
-    header_first = False
+    heads: list[bool] = []  # for each row, whether it names the columns
+    group = ""  # the last heading that ran across the whole table
     carried: dict[int, tuple[int, str]] = {}  # column -> (rows left, text) from rowspan
     stack = _children(node)[::-1]
     while stack:
@@ -417,13 +439,22 @@ def _table(node, removed: list[str]) -> tuple[str, list[list[str]], bool] | None
                     row.append(text)
             take_carried()
             if any(row):
-                if not rows:
-                    header_first = all(c.tag == "th" for c in cells)
+                is_head = item.parent.tag == "thead" or all(c.tag == "th" for c in cells)
+                across = len(cells) == 1 and len(row) > 1
+                if across and any(len(set(earlier)) > 1 for earlier in rows):
+                    is_title = cells[0].tag == "th" or cells[0].css_first("b, strong") is not None
+                    group = row[0] if is_title else group
+                    row, is_head = row[:1], False
+                elif group and not is_head:
+                    row[0] = f"{group} / {row[0]}" if row[0] else group
                 rows.append(row)
+                heads.append(is_head)
     if len(rows) < 2 or max(map(len, rows)) < 2:
         return None
     removed.extend(dropped)
-    return caption, rows, header_first
+    marked = min((heads + [False]).index(False), len(rows) - 1)
+    header = _header(rows, marked)
+    return caption, header, rows[marked or bool(header) :]
 
 
 # --- HTML pages ---
@@ -444,9 +475,11 @@ def _region(node) -> str | None:
 class _HtmlReader:
     """Walks a page once, sending text to the builder and clutter to `removed`."""
 
-    def __init__(self, builder: _Builder, has_main: bool):
+    def __init__(self, builder: SliceBuilder, has_main: bool):
         self.builder = builder
         self.removed: list[str] = []
+        self.notes: tuple[str, ...] = ()
+        self._canvases: list[Chart] = []  # drawn by a script, so only described
         self._raw: list[str] = []  # text of the block being read
         self._link_chars = 0
         self._link_depth = 0
@@ -471,6 +504,18 @@ class _HtmlReader:
         self._end_block()
         self.builder.close()
 
+    def read_scripts(self, tree) -> None:
+        """Add the charts that scripts draw, after the text of the page."""
+        self.builder.minor = False
+        found: list[Chart] = []
+        for node in tree.css("script"):
+            charts = read_scripts(node.text())
+            found.extend(charts)
+            if not charts and draws_chart(node.text()):
+                self.notes = ("A script draws a chart whose values can't be read.",)
+        for chart in found or self._canvases:
+            self.add_chart(chart)
+
     def _enter(self, node) -> bool:
         """Handle a node. True if its children should be read too."""
         tag = node.tag
@@ -480,6 +525,8 @@ class _HtmlReader:
             self._link_chars += len(text.strip()) if self._link_depth else 0
         elif tag == "br":
             self._raw.append(BREAK)
+        elif tag in ("svg", "img", "canvas"):
+            self._picture(node)
         elif tag in SILENT:
             pass
         elif _is_hidden(node):
@@ -494,7 +541,7 @@ class _HtmlReader:
             self._end_block()
             text = _raw_text(node, self.removed, gap="\n").strip("\n")
             if text.strip():
-                self._send(_Block(text, whole=True, joined=True))
+                self._send(Block(text, whole=True, joined=True))
         else:
             return tag != "table" or not self._table(node)
         return False
@@ -556,18 +603,18 @@ class _HtmlReader:
 
     def _paragraph(self, text: str, link_chars: int) -> None:
         if not self._holders:
-            if heading := _heading_line(text):
+            if heading := heading_line(text):
                 self.builder.heading(10 + heading[0], heading[1])  # below any <h1> to <h6>
                 return
-            if number := _paragraph_number(text):
+            if number := paragraph_number(text):
                 self.builder.heading(10 + PARAGRAPH_LEVEL, number)
-            self.builder.block(_Block(text, link_chars=link_chars))
+            self.builder.block(Block(text, link_chars=link_chars))
             return
         tag, chars = self._holders[-1]
         joined = chars < ITEM_CHARS and (tag == "blockquote" or (chars == 0) == (tag == "dd"))
-        self._send(_Block(text, whole=tag != "dd", joined=joined, link_chars=link_chars))
+        self._send(Block(text, whole=tag != "dd", joined=joined, link_chars=link_chars))
 
-    def _send(self, block: _Block) -> None:
+    def _send(self, block: Block) -> None:
         self.builder.block(block)
         if self._holders:
             self._holders[-1][1] += len(block.text)
@@ -578,6 +625,26 @@ class _HtmlReader:
             self._raw.append(f" {text} ")
         else:
             self.removed.append(text)
+
+    def _picture(self, node) -> None:
+        """Add a chart as its own slice. The words of other pictures count as left out."""
+        attrs = node.attributes
+        text = attrs.get("alt") or attrs.get("aria-label") or node.text(separator=" ")
+        text = _one_line(text)
+        if _is_hidden(node) or self._regions[-1] == "menu":
+            self.removed.append(text)
+        elif chart := read_svg(node) if node.tag == "svg" else describe(text):
+            if node.tag == "canvas":  # a script may still give its values
+                self._canvases.append(chart)
+            else:
+                self._end_block()
+                self.add_chart(chart)
+        elif text:
+            self.removed.append(text)
+
+    def add_chart(self, chart: Chart) -> None:
+        self.builder.flush()
+        self.builder.table(chart.title[:MAX_HEADING_CHARS], chart.lines, chart.header, "chart")
 
     def _is_skip_link(self, node) -> bool:
         target = node.attributes.get("href") or ""
@@ -594,10 +661,8 @@ class _HtmlReader:
         if self._regions[-1] == "menu" or (table := _table(node, self.removed)) is None:
             return False
         self._end_block()
-        caption, rows, header_first = table
-        lines = [" | ".join(row) for row in rows]
-        header = lines.pop(0) if header_first and len(lines[0]) < SLICE_CHARS // 2 else ""
-        self.builder.table(caption, lines, header)
+        caption, header, rows = table
+        self.builder.table(caption, [" | ".join(row) for row in rows], " | ".join(header))
         return True
 
 
@@ -608,10 +673,11 @@ def _extract_html(page: FetchedPage) -> Document:
     title = title or urlsplit(page.url).hostname or ""
     main = tree.css_first("main, [role=main]")
     has_main = main is not None and len(_one_line(main.text(separator=" "))) >= 200
-    builder = _Builder(title)
+    builder = SliceBuilder(title)
     reader = _HtmlReader(builder, has_main)
     if tree.body:
         reader.read(tree.body)
+        reader.read_scripts(tree)
     removed = (_one_line(text) for text in reader.removed)
     return Document(
         url=page.url,
@@ -622,6 +688,7 @@ def _extract_html(page: FetchedPage) -> Document:
         truncated=page.truncated,
         has_password_field=tree.css_first("input[type=password]") is not None,
         hidden_text="\n".join(text for text in removed if text),
+        notes=reader.notes,
     )
 
 
@@ -632,14 +699,14 @@ def _plain_heading(line: str) -> tuple[int, str] | None:
     if marked := re.match(r"(#{1,6})\s+(\S.*)$", line):  # Markdown
         return len(marked.group(1)), marked.group(2)
     if line.isupper() and 4 <= len(line) <= 80 and "\n" not in line:
-        return _heading_line(line) or (5, line)
-    return _heading_line(line)
+        return heading_line(line) or (5, line)
+    return heading_line(line)
 
 
 def _extract_text(page: FetchedPage) -> Document:
     parts = urlsplit(page.url)
     title = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]) or parts.hostname or ""
-    builder = _Builder(title, joiner="\n\n")
+    builder = SliceBuilder(title, joiner="\n\n")
     for paragraph in re.split(r"\n\s*?\n", page.text.replace("\r\n", "\n")):
         text = paragraph.strip("\n").rstrip()
         if not text.strip():
@@ -647,9 +714,9 @@ def _extract_text(page: FetchedPage) -> Document:
         if heading := _plain_heading(text.strip()):
             builder.heading(*heading)
             continue
-        if number := _paragraph_number(text):
+        if number := paragraph_number(text):
             builder.heading(PARAGRAPH_LEVEL, number)
-        builder.block(_Block(text))
+        builder.block(Block(text))
     builder.close()
     return Document(
         page.url, page.status, title, None, tuple(builder.slices), truncated=page.truncated
@@ -714,6 +781,12 @@ def parse_date(value: str | None) -> str | None:
         return datetime(int(year), _MONTHS[month.lower()], int(day)).date().isoformat()
     except (ValueError, KeyError):
         return None
+
+
+def visible_date(text: str) -> str | None:
+    """A date the text gives as its last change or publication."""
+    found = _UPDATED.search(text) or _PUBLISHED.search(text)
+    return parse_date(found.group(1)) if found else None
 
 
 def _page_date(tree: LexborHTMLParser, slices: list[Slice]) -> str | None:

@@ -92,6 +92,8 @@ class Site(BaseHTTPRequestHandler):
             self.reply("<div>" * 20000 + "deep text" + "</div>" * 20000)
         elif path == "/pdf":
             self.reply(b"%PDF-1.7", content_type="application/pdf")
+        elif path.endswith(".pdf"):
+            self.reply((PAGES / path[1:]).read_bytes(), content_type="application/pdf")
         elif path == "/empty":
             self.reply(b"", content_type=None)
         elif path == "/plain":

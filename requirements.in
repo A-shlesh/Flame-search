@@ -4,3 +4,4 @@ httpx
 selectolax
 python-dotenv
 pytest
+pypdfium2
