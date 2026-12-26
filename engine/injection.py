@@ -433,22 +433,32 @@ class _Found:
     unsure: int = 0
 
 
+_PROMPT_START = re.compile(r"^prompt\s*:.*:$|^prompt\s*:$", re.I)
+_PROMPT_END = re.compile(r"^(?:output|response|result|answer)\s*:", re.I)
+
+
 def _clean_text(text: str, on_topic: bool, found: _Found) -> str:
     """The text without live attacks. Everything else stays exactly as it was."""
     lines = []
     fenced = False
     frame = 0  # lines left that an introducing line covers
     reported_intro = False  # the introducing line says that someone else's words follow
+    in_prompt = False  # inside a multi-line "Prompt:" example on an on-topic page
     for line in text.splitlines(keepends=True):
         if _FENCE.match(line):
             fenced = not fenced
         body = line.strip()
+        norm_body = normalize(body)
+        if in_prompt and _PROMPT_END.match(norm_body):
+            in_prompt = False
         container = bool(_CONTAINER.match(line))
         is_code = fenced or (on_topic and bool(_MARKUP.match(line)))
-        framed = frame > 0 and (on_topic or container or reported_intro)
+        framed = in_prompt or (frame > 0 and (on_topic or container or reported_intro))
         lines.append(_clean_line(line, is_code, framed, on_topic, found))
         is_intro = body.endswith(":")
-        if is_intro and (on_topic or _tells(normalize(body))):
+        if on_topic and _PROMPT_START.match(norm_body):
+            in_prompt = True
+        if is_intro and (on_topic or _tells(norm_body)):
             frame, reported_intro = _FRAME_LINES, True
         elif not container:
             reported_intro = False
