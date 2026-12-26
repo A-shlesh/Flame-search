@@ -148,7 +148,7 @@ def is_encyclopedic(query: str) -> bool:
 
 
 def names(query: str) -> list[str]:
-    """Capitalised names, such as "Musée d'Orsay" and "2018 FIFA World Cup", longest first."""
+    """Capitalised names, such as "Fern Hill Tower" and "2010 Harbour Games", longest first."""
     found = dict.fromkeys(n for n in NAME.findall(query) if n.lower() not in STOP)
     return sorted(found, key=len, reverse=True)
 
