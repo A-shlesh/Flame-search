@@ -171,7 +171,6 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
         if c.problem == "timeout":
             why += " Slow to open. Ranked using the search result."
         if terms:
-            excerpt = _why(Hit(c.hit.url, c.hit.title, c.hit.snippet + "\n" + body), " ".join(sorted(terms)))
             if terms & {"pricing", "billing", "fee", "cost"}:
                 why += " Helps compare prices and billing terms."
             elif terms & {"api", "limit", "implementation", "integration"}:
@@ -179,7 +178,10 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
             elif terms & {"security", "isolation", "permission", "patching", "vulnerability"}:
                 why += " Describes security controls or access requirements."
             else:
-                why += " " + excerpt
+                source = Hit(c.hit.url, c.hit.title, c.hit.snippet + "\n" + body)
+                why += " " + _why(source, " ".join(sorted(terms)))
+        elif context.role and c.hit.title:
+            why += " " + c.hit.title
         score = match / best + trust + _priority(c.hit, context, trust)
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         ranked.append((score, RankedHit(c.hit, trust, why[:300])))
