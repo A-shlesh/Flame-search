@@ -287,3 +287,14 @@ def test_split_parts_have_their_own_titles():
     text = " ".join(f"Rule {i} covers depot {i} and its yard." for i in range(200))
     titles = [s.title for s in html(f"<h1>Rules</h1><p>{text}</p>").slices]
     assert len(set(titles)) == len(titles) > 3 and all(t.startswith("Rules: Rule") for t in titles)
+
+
+@pytest.mark.parametrize("region", ["aside", "footer", "main", "nav"])
+@pytest.mark.parametrize("inside", ["", "<p>Side note.</p>", "<h3>Side title</h3>"])
+@pytest.mark.parametrize("after", ["", "<p>Fares are fixed.</p>", "<h2>Next</h2>"])
+def test_a_heading_right_before_another_part_of_the_page(region, inside, after):
+    doc = html(f"<h1>Guide</h1><p>Intro.</p><h2>Fares</h2><{region}>{inside}</{region}>{after}")
+    text = "\n".join(f"{s.title}\n{s.content}" for s in doc.slices)
+    assert "Fares" in text
+    if "Fares are fixed" in after and region in ("aside", "footer"):
+        assert next(s for s in doc.slices if "fixed" in s.text).path[-1] == "Fares"
