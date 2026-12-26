@@ -36,6 +36,7 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5",
     "Accept-Language": "en;q=0.9,*;q=0.5",
 }
+PDF = "application/pdf"
 TEXT_TYPES = ("application/json", "application/xhtml+xml", "application/xml")
 
 
@@ -203,7 +204,7 @@ class _Cache:
 
     def put(self, key, page: FetchedPage) -> None:
         self._drop(key)
-        size = len(page.text)
+        size = len(page.text) + len(page.raw)
         if size > self._max:
             return
         self._items[key] = (time.monotonic(), size, page)
@@ -308,7 +309,7 @@ class Fetcher:
         content_type = header.split(";")[0].strip().lower()
         if content_type and not (
             content_type.startswith("text/")
-            or content_type in TEXT_TYPES
+            or content_type in (*TEXT_TYPES, PDF)
             or content_type.endswith(("+json", "+xml"))
         ):
             raise EngineError("unsupported", "This content type is not supported yet.")
@@ -326,7 +327,8 @@ class Fetcher:
             if not body:
                 raise
             truncated = True  # return what arrived; the reply carries a "partial" warning
-        text = decode(bytes(body), header, truncated)
+        raw = bytes(body)
+        text = "" if content_type == PDF else decode(raw, header, truncated)
         if not content_type:
             content_type = "text/html" if "<" in text[:1000] else "text/plain"
-        return FetchedPage(url, response.status_code, content_type, text, truncated)
+        return FetchedPage(url, response.status_code, content_type, text, truncated, raw)

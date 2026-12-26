@@ -70,7 +70,7 @@ def test_the_fixture_exemption_is_off_by_default(site):
 
 @pytest.mark.parametrize(
     "path", ["file:///etc/passwd", "ftp://a.test/", "http://u:p@a.test/", "http://a.test:99999/",
-             "http://", "/to-file", "/pdf"]
+             "http://", "/to-file"]
 )  # fmt: skip
 def test_unsupported_urls_and_types(site, path):
     assert failure(site, path) == "unsupported"
