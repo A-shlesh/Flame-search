@@ -25,8 +25,8 @@ def _doc(text: str, url: str = "https://site.test/rules", slice_id: str = "s1") 
     )
 
 
-def _run(text: str, query_date: str) -> dict:
-    return timeline.analyze_document(_doc(text), date.fromisoformat(query_date))
+def _run(text: str, query_date: str, query: str | None = None) -> dict:
+    return timeline.analyze_document(_doc(text), date.fromisoformat(query_date), query=query)
 
 
 class _LocalPageHandler(BaseHTTPRequestHandler):
@@ -187,8 +187,8 @@ def test_12_ignores_invalid_calendar_dates():
 
 def test_13_parses_named_months_and_unambiguous_slash_dates():
     text = (
-        "Effective from 15 March 2025, bikes are allowed. "
-        "Amended on April 10, 2025, helmets are required. "
+        "Effective from 15 March 2025, bikes are allowed on the pier. "
+        "Amended on April 10, 2025, bikes must walk on the pier. "
         "Repealed on 20/11/2025."
     )
     r1 = _run(text, "2025-03-20")
@@ -254,6 +254,93 @@ def test_16_post_timeline_endpoint_with_local_server():
             )
             assert bad.status_code == 400
             assert bad.json()["error"]["code"] == "unsupported"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_17_unrelated_rules_without_query_are_ambiguous():
+    text = (
+        "The gym membership of $40 is effective from 1 February 2026. "
+        "The shuttle pass of $12 is effective from 1 April 2026."
+    )
+    res = _run(text, "2026-07-01")
+    assert res["status"] == "ambiguous"
+    assert res["applied"] is None
+    assert len(res["steps"]) == 2
+
+
+def test_18_query_picks_matching_rule_and_its_amendment():
+    text = (
+        "The gym membership of $40 is effective from 1 February 2026. "
+        "Amended on 1 May 2026, the gym membership is $45. "
+        "The shuttle pass of $12 is effective from 1 April 2026."
+    )
+    early = _run(text, "2026-03-01", query="gym membership")
+    late = _run(text, "2026-06-01", query="gym membership")
+    shuttle = _run(text, "2026-06-01", query="shuttle pass")
+    assert early["status"] == "active"
+    assert early["applied"]["sentence"] == "The gym membership of $40 is effective from 1 February 2026."
+    assert late["status"] == "active"
+    assert late["applied"]["sentence"] == "Amended on 1 May 2026, the gym membership is $45."
+    assert shuttle["status"] == "active"
+    assert shuttle["applied"]["sentence"] == "The shuttle pass of $12 is effective from 1 April 2026."
+
+
+def test_19_broad_query_matching_two_different_rules_is_ambiguous():
+    text = (
+        "The winter locker charge of $20 is effective from 1 January 2026. "
+        "The summer kayak charge of $35 is effective from 1 June 2026."
+    )
+    res = _run(text, "2026-08-01", query="charge")
+    assert res["status"] == "ambiguous"
+    assert res["applied"] is None
+    assert len(res["steps"]) == 2
+
+
+def test_20_unmatched_query_returns_not_found():
+    text = "The gym membership of $40 is effective from 1 February 2026."
+    res = _run(text, "2026-06-01", query="cafeteria meal plan")
+    assert res["status"] == "not_found"
+    assert res["applied"] is None
+    assert res["steps"] == []
+
+
+def test_21_post_timeline_endpoint_with_query_and_ambiguous_page():
+    _LocalPageHandler.html = """<!DOCTYPE html><html><head><title>Campus Rates</title></head><body>
+    <h1>Campus Rates</h1>
+    <p>The parking sticker of $30 is effective from 2026-01-10.</p>
+    <p>The pool badge of $15 is effective from 2026-03-10.</p>
+    </body></html>"""
+    server = HTTPServer(("127.0.0.1", 0), _LocalPageHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        settings = Settings(time_budget_s=10.0)
+        fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", port)}))
+        app = create_app(settings, fetcher=fetcher)
+        with TestClient(app) as client:
+            amb = client.post(
+                "/timeline",
+                json={"url": f"http://127.0.0.1:{port}/rates", "date": "2026-05-01"},
+            )
+            assert amb.status_code == 200
+            assert amb.json()["status"] == "ambiguous"
+            assert amb.json()["applied"] is None
+            assert len(amb.json()["steps"]) == 2
+
+            picked = client.post(
+                "/timeline",
+                json={
+                    "url": f"http://127.0.0.1:{port}/rates",
+                    "date": "2026-05-01",
+                    "query": "parking sticker",
+                },
+            )
+            assert picked.status_code == 200
+            assert picked.json()["status"] == "active"
+            assert picked.json()["applied"]["sentence"] == "The parking sticker of $30 is effective from 2026-01-10."
     finally:
         server.shutdown()
         server.server_close()

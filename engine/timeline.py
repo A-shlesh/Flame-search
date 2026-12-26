@@ -37,6 +37,7 @@ class _AccountIn(_Strict):
 class TimelineIn(_Strict):
     url: str
     date: str
+    query: str | None = None
     account: _AccountIn | None = None
 
 
@@ -44,6 +45,7 @@ class TimelineIn(_Strict):
 async def timeline(body: TimelineIn, request: Request) -> dict[str, Any]:
     url = body.url.strip()
     date_text = body.date.strip()
+    query = body.query.strip() if body.query else None
     if not url or not date_text:
         raise EngineError("unsupported", "Both url and date are required.")
     target_date = parse_date(date_text)
@@ -51,7 +53,7 @@ async def timeline(body: TimelineIn, request: Request) -> dict[str, Any]:
         raise EngineError("unsupported", "Date must be a valid full date (for example YYYY-MM-DD).")
     account = Account(**body.account.model_dump()) if body.account else None
     doc, warnings = await request.app.state.load(url, account)
-    return analyze_document(doc, target_date, warnings)
+    return analyze_document(doc, target_date, warnings, query=query)
 
 
 # --- dates ---
@@ -281,6 +283,93 @@ def extract_steps(doc: Document) -> list[_Step]:
     return steps
 
 
+# --- topic matching & ambiguity ---
+
+_TOPIC_WORD = re.compile(r"[a-z]+")
+_STOP_AND_CUE_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by", "can",
+    "could", "did", "do", "does", "for", "from", "had", "has", "have", "if", "in",
+    "into", "is", "it", "its", "may", "might", "must", "no", "not", "of", "on", "or",
+    "our", "shall", "should", "so", "some", "such", "than", "that", "the", "their",
+    "them", "then", "there", "these", "they", "this", "those", "to", "until", "through",
+    "was", "were", "will", "with", "would", "all", "any", "each", "every",
+    "effective", "effect", "force", "takes", "took", "take", "comes", "came", "come",
+    "commences", "commenced", "applies", "applicable", "rule", "rules", "policy",
+    "amended", "amend", "amendment", "updated", "update", "revised", "revision",
+    "modified", "modification", "superseded", "supersedes", "replaced", "replaces",
+    "suspended", "suspend", "suspends", "paused", "pause", "pauses",
+    "repealed", "repeal", "repeals", "revoked", "revoke", "revokes", "rescinded",
+    "rescind", "rescinds", "terminated", "terminate", "terminates", "abolished",
+    "abolish", "abolishes", "dated", "date", "following", "under", "per",
+    *_MONTHS.keys(),
+}  # fmt: skip
+
+
+def _stem_word(word: str) -> str:
+    if len(word) <= 3:
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("sses", "shes", "ches", "xes", "zes")) and len(word) > 4:
+        return word[:-2]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def _topic_terms(text: str) -> set[str]:
+    return {
+        _stem_word(w)
+        for w in _TOPIC_WORD.findall(text.lower())
+        if len(w) > 1 and w not in _STOP_AND_CUE_WORDS
+    }
+
+
+def _filter_by_query(steps: list[_Step], doc: Document, query: str) -> list[_Step]:
+    q_terms = _topic_terms(query)
+    if not q_terms:
+        return []
+    titles = {s.slice_id: s.title for s in doc.slices}
+    scored: list[tuple[int, _Step]] = []
+    for step in steps:
+        s_terms = _topic_terms(step.sentence) | _topic_terms(titles.get(step.slice_id, ""))
+        score = len(q_terms & s_terms)
+        if score > 0:
+            scored.append((score, step))
+    if not scored:
+        return []
+    best = max(score for score, _ in scored)
+    return [step for score, step in scored if score == best]
+
+
+def _is_ambiguous(steps: list[_Step]) -> bool:
+    """True when dated steps appear to belong to different rules or ownership is unclear."""
+    if len(steps) <= 1:
+        return False
+    anchor_terms: set[str] = set()
+    eff_count = 0
+    for step in steps:
+        terms = _topic_terms(step.sentence)
+        if step.kind == "effective":
+            eff_count += 1
+            if eff_count > 1:
+                union = anchor_terms | terms
+                overlap = len(anchor_terms & terms) / len(union) if union else 0.0
+                if overlap < 0.5:
+                    return True
+            anchor_terms |= terms
+            continue
+        if not terms:
+            continue
+        if not anchor_terms:
+            anchor_terms |= terms
+        elif anchor_terms.isdisjoint(terms):
+            return True
+        else:
+            anchor_terms |= terms
+    return False
+
+
 # --- timeline evaluation ---
 
 
@@ -326,9 +415,13 @@ def analyze_document(
     doc: Document,
     target_date: date,
     warnings: tuple[Warning, ...] = (),
+    *,
+    query: str | None = None,
 ) -> dict[str, Any]:
     """Compute which rule applied on target_date and return all dated steps."""
     steps = extract_steps(doc)
+    if query:
+        steps = _filter_by_query(steps, doc, query)
     if not steps:
         return {
             "url": doc.url,
@@ -338,6 +431,23 @@ def analyze_document(
             "steps": [],
             "future_changes": [],
             "slice": {"title": "Timeline", "text": _timeline_slice_text("not_found", None, [], target_date)},
+            "warnings": [w.as_dict() for w in warnings[:20]],
+        }
+
+    if _is_ambiguous(steps):
+        step_dicts = [_step_dict(s, doc.url, target_date) for s in steps]
+        future_dicts = [s for s in step_dicts if s["future"]]
+        return {
+            "url": doc.url,
+            "date": target_date.isoformat(),
+            "status": "ambiguous",
+            "applied": None,
+            "steps": step_dicts,
+            "future_changes": future_dicts,
+            "slice": {
+                "title": "Timeline",
+                "text": _timeline_slice_text("ambiguous", None, steps, target_date),
+            },
             "warnings": [w.as_dict() for w in warnings[:20]],
         }
 
