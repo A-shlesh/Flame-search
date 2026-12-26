@@ -34,11 +34,14 @@ def test_find_inspect_open(call, site):
     assert set(reply) == {"outline", "warnings"}
     top = reply["outline"][0]
     assert set(top) == {"slice_id", "kind", "title", "tokens"}
-    assert (top["kind"], top["title"]) == ("table", "Weekend departures")
+    assert len(reply["outline"]) == 2  # a short page is one section, table included, and a footer
+    assert (top["kind"], top["title"]) == ("section", "Harbour ferry")
     opened = call("/open", url=url, slice_id=top["slice_id"]).json()
     assert set(opened) == {"slice_id", "kind", "content", "date", "warnings"}
     assert opened["slice_id"] == top["slice_id"] and opened["kind"] in KINDS
-    assert opened["content"].startswith("Harbour ferry > Timetable > Weekend departures\n\nDay |")
+    assert opened["content"].startswith("Harbour ferry\n\nThe ferry crosses")
+    assert "\nTimetable\nWeekend departures\nDay | First | Last\n" in opened["content"]
+    assert "\nTimetable\nTimes are departures from the north pier.\n" in opened["content"]
     assert opened["date"] == "2026-03-04"
     assert codes(call("/open", url=url, slice_id=top["slice_id"])) == set()
 
@@ -187,9 +190,10 @@ def test_a_long_page_lists_its_main_sections_and_says_what_is_missing(call, site
     titles = [s["title"] for s in reply["outline"]]
     assert titles[0] == "Lantern"
     assert {f"Part {i}" for i in range(6)} <= set(titles)
-    left_out = 6 * 20 + 6 + 1 - len(titles)
+    total = 6 * 20 + 1  # each "Part intro." is joined to its first topic
+    left_out = total - len(titles)
     assert reply["warnings"][-1]["code"] == "partial"
-    assert reply["warnings"][-1]["detail"].startswith(f"{left_out} of 127 slices were left out.")
+    assert reply["warnings"][-1]["detail"].startswith(f"{left_out} of {total} slices were left out.")
 
 
 def test_time_budget(make_client, site):

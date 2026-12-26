@@ -264,8 +264,8 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
     if extra := list_query(query):
         queries.append(extra)
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
-    if all(isinstance(result, Exception) for result in lists):
-        lists = [await timed(query)]  # one more try before giving up
+    if all(isinstance(result, EngineError) and result.code == "internal" for result in lists):
+        lists = await asyncio.gather(timed(query), return_exceptions=True)  # one more try
     hits = {}
     scores = {}
     for result in lists:
@@ -280,4 +280,6 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
                 continue
             seen.add(key)
             scores[key] = scores.get(key, 0) + 1 / (60 + position)
+    if all(isinstance(result, Exception) for result in lists):
+        raise lists[0]
     return [hits[url] for url in sorted(hits, key=scores.get, reverse=True)][:MAX_HITS]

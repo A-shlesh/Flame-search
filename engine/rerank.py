@@ -1,0 +1,261 @@
+"""Reorder a page's best slices with a small local model that reads question and text together.
+
+    slices = order_slices(doc.slices, query)
+
+Get the model once with `python -m engine.rerank` (23 MB, runs on the CPU, nothing leaves this
+computer). Without it, or when time runs out, the order of rank_slices stays.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import re
+import threading
+import time
+import unicodedata
+from collections.abc import Sequence
+from functools import lru_cache
+from pathlib import Path
+
+import httpx
+
+from .extract import sentence_ends
+from .models import Slice
+from .rank import STOPWORDS, slice_scores, table_score, tokenize
+
+log = logging.getLogger("engine")
+
+FOLDER = Path(__file__).resolve().parent.parent / "models"
+SOURCE = (
+    "https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2/resolve/"
+    "233902d25c440f23af6f7d6e94d2946bac0bee0a/"
+)
+FILES = {  # name here -> (name there, SHA-256)
+    "reranker.onnx": (
+        "onnx/model_quint8_avx2.onnx",
+        "c80a8b34256ea453093d612e3ac48d3d965a0c0a48c7906709af8b8e28461bf9",
+    ),
+    "vocab.txt": (
+        "vocab.txt",
+        "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    ),
+}
+BEST = 30  # how many slices the model reads
+BATCH = 6
+SECONDS = 0.4
+QUERY_TOKENS, TOTAL_TOKENS = 32, 96
+PASSAGE_CHARS = 240
+
+
+# --- words to numbers, as the model was trained ---
+
+
+CHINESE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")  # each character is a word
+
+
+def _split_words(text: str) -> list[str]:
+    """Words without accents, and every punctuation mark on its own."""
+    spaced = []
+    for char in unicodedata.normalize("NFD", text.lower()):
+        kind = unicodedata.category(char)
+        if char.isspace():
+            spaced.append(" ")
+        elif kind[0] == "P" or char in "$+<=>^`|~" or CHINESE.match(char):
+            spaced.append(f" {char} ")
+        elif kind[0] != "C" and kind != "Mn" and char != "\ufffd":
+            spaced.append(char)
+    return "".join(spaced).split()
+
+
+class _Vocabulary:
+    def __init__(self, path: Path):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self._ids = {word: number for number, word in enumerate(lines)}
+        self.start, self.end = self._ids["[CLS]"], self._ids["[SEP]"]
+        self._word = lru_cache(50_000)(self._split_word)
+
+    def encode(self, text: str, limit: int) -> list[int]:
+        found: list[int] = []
+        for word in _split_words(text):
+            found.extend(self._word(word))
+            if len(found) >= limit:
+                break
+        return found[:limit]
+
+    def _split_word(self, word: str) -> tuple[int, ...]:
+        """The longest known pieces from left to right, or "unknown" if any part is not known."""
+        pieces, start = [], 0
+        while start < len(word):
+            for end in range(len(word), start, -1):
+                piece = self._ids.get(("##" if start else "") + word[start:end])
+                if piece is not None:
+                    pieces.append(piece)
+                    start = end
+                    break
+            else:
+                return (self._ids["[UNK]"],)
+        return tuple(pieces)
+
+
+# --- the model ---
+
+
+class _Model:
+    def __init__(self):
+        import onnxruntime
+
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 2  # many pages are inspected at once
+        options.log_severity_level = 3
+        self._words = _Vocabulary(FOLDER / "vocab.txt")
+        self._session = onnxruntime.InferenceSession(
+            str(FOLDER / "reranker.onnx"), options, providers=["CPUExecutionProvider"]
+        )
+
+    def score(self, query: str, texts: Sequence[str], deadline: float) -> list[float]:
+        """One score per text, in order. Shorter than `texts` if time runs out."""
+        import numpy
+
+        asked = [self._words.start, *self._words.encode(query, QUERY_TOKENS), self._words.end]
+        scores: list[float] = []
+        slowest = 0.0
+        for start in range(0, len(texts), BATCH):
+            began = time.monotonic()
+            if began + slowest > deadline:
+                break
+            room = TOTAL_TOKENS - len(asked) - 1
+            rows = [
+                [*self._words.encode(text, room), self._words.end]
+                for text in texts[start : start + BATCH]
+            ]
+            width = len(asked) + max(map(len, rows))
+            ids, mask, kinds = (numpy.zeros((len(rows), width), numpy.int64) for _ in range(3))
+            for i, row in enumerate(rows):
+                size = len(asked) + len(row)
+                ids[i, :size] = asked + row
+                mask[i, :size] = 1
+                kinds[i, len(asked) : size] = 1
+            inputs = {"input_ids": ids, "attention_mask": mask, "token_type_ids": kinds}
+            scores.extend(self._session.run(None, inputs)[0][:, 0].tolist())
+            slowest = max(slowest, time.monotonic() - began)
+        return scores
+
+
+_loading = threading.Lock()
+
+
+@lru_cache(1)
+def _load() -> _Model | None:
+    try:
+        return _Model()
+    except Exception as exc:  # no file, no onnxruntime, or a processor it can't use
+        log.warning("Reranker is off (%s). Run: python -m engine.rerank", type(exc).__name__)
+        return None
+
+
+def model() -> _Model | None:
+    with _loading:
+        return _load()
+
+
+# --- what the model reads of a slice ---
+
+
+def passage(item: Slice, query: str) -> str:
+    """The slice's title and the lines that share most words with the question."""
+    asked = set(tokenize(query)) - STOPWORDS
+    lines = [part for line in item.text.splitlines() for part in _pieces(line)]
+    shared = [len(asked & set(tokenize(line))) for line in lines]
+    first = last = max(range(len(lines)), key=lambda i: (shared[i], -i), default=0)
+    size = sum(map(len, lines[first : first + 1]))
+    while size < PASSAGE_CHARS and (first > 0 or last + 1 < len(lines)):
+        grow_down = last + 1 < len(lines) and (first == 0 or shared[last + 1] >= shared[first - 1])
+        first, last = (first, last + 1) if grow_down else (first - 1, last)
+        size += len(lines[last if grow_down else first])
+    title = item.path[-1] if len(item.path) > 1 else ""
+    return "\n".join(filter(None, (title, *lines[first : last + 1])))
+
+
+def _pieces(line: str) -> list[str]:
+    if len(line) <= PASSAGE_CHARS:
+        return [line]
+    ends = [0, *sentence_ends(line), len(line)]
+    return [line[start:end].strip() for start, end in zip(ends, ends[1:]) if end > start]
+
+
+# --- the order of a page ---
+
+CITATION = re.compile(  # "536 F.3d 853 (8th Cir. 2008)", "No. 22-451"
+    r"\b\d+\s+(?:[A-Z]\w*\.\s?)+(?:\d[a-z]+\s)?\s?\d+(?:,\s*\d+)*\s*(?:\([^)]*\d{4}\))?"
+    r"|\bNo\.\s*[\d-]+"
+)
+LINK_LISTS = re.compile(
+    r"(?:references|external links|see also|further reading|bibliography|works cited|citations"
+    r"|related (?:links|articles|pages|posts))\W*(?:\[edit\])?$",
+    re.I,
+)
+NEW_WORDS = 5
+
+
+def _says_nothing_new(item: Slice) -> bool:
+    """True if a slice only repeats its headings or a citation, or lists links."""
+    if item.kind != "section":
+        return False
+    if any(LINK_LISTS.match(heading) for heading in item.path[1:]):
+        return True
+    known = set(tokenize(" ".join(item.path))) | STOPWORDS
+    new = [word for word in tokenize(CITATION.sub(" ", item.text)) if word not in known]
+    return len(new) < NEW_WORDS and not any(word.isdigit() for word in new)
+
+
+def _narrow(query: str, page_title: str) -> str:
+    """The question without its citation and the page's own name, which fit every slice."""
+    title = set(tokenize(page_title)) - STOPWORDS
+    words = re.sub(CITATION, " ", query).split()
+    left = [word for word in words if not title & set(tokenize(word))]
+    asked = set(tokenize(" ".join(left))) - STOPWORDS
+    return " ".join(left) if len(asked) > 2 else query
+
+
+def order_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """Best match first: word match, matching table rows and the model's reading together."""
+    deadline = time.monotonic() + SECONDS
+    query = _narrow(query, slices[0].path[0] if slices and slices[0].path else "")
+    scores = slice_scores(slices, query)
+    order = sorted(range(len(slices)), key=lambda i: -scores[i])
+    best = order[:BEST]
+    readings: list[float] = []
+    if len(best) > 1 and query.strip() and (reader := model()):
+        try:
+            readings = reader.score(query, [passage(slices[i], query) for i in best], deadline)
+        except Exception as exc:
+            log.error("Reranking failed: %s", type(exc).__name__)
+    for i, reading in zip(best, readings):
+        likely = 1 / (1 + math.exp(-reading / 3))
+        if slices[i].kind == "table":  # a row that was asked for counts even if it reads badly
+            likely = max(likely, min(1.0, table_score(slices[i], query)))
+        scores[i] += likely
+    empty = [_says_nothing_new(item) for item in slices]
+    return [slices[i] for i in sorted(order, key=lambda i: (empty[i], -scores[i]))]
+
+
+# --- getting the model ---
+
+
+def download() -> None:
+    FOLDER.mkdir(exist_ok=True)
+    for name, (source, digest) in FILES.items():
+        path = FOLDER / name
+        if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+            continue
+        body = httpx.get(SOURCE + source, follow_redirects=True, timeout=120).raise_for_status().content
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise SystemExit(f"{name} is not the expected file. Nothing was saved.")
+        path.write_bytes(body)
+    print("The reranker is ready.")
+
+
+if __name__ == "__main__":
+    download()

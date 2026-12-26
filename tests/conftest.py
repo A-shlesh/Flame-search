@@ -1,5 +1,6 @@
 """A local site on 127.0.0.1 serves every fixture, so tests need no internet."""
 
+import os
 import gzip
 import json
 import sys
@@ -16,6 +17,11 @@ from engine.config import Settings
 from engine.fetch import Fetcher
 from engine.models import CONTRACT, Hit
 from engine.server import create_app
+
+# --- tests never use the real keys in .env ---
+
+for _name in ("TAVILY_API_KEY", *(f"GEMINI_API_KEY_{n}" for n in range(1, 5))):
+    os.environ[_name] = ""
 
 PAGES = Path(__file__).parent / "pages"
 WORDS = "The quick brown fox crosses the wide river before noon. "
@@ -84,9 +90,9 @@ class Site(BaseHTTPRequestHandler):
             body = "".join(f"<h2>{'Näme ' * 30}{i}</h2><p>text {i}</p>" for i in range(900))
             self.reply(body)
         elif path == "/parts":
-            topics = "".join(f"<h3>Topic {i}</h3><p>About topic {i}.</p>" for i in range(20))
+            topics = "".join(f"<h3>Topic {i}</h3><p>{f'About topic {i}. ' * 30}</p>" for i in range(20))
             parts = "".join(f"<h2>Part {i}</h2><p>Part intro.</p>{topics}" for i in range(6))
-            self.reply(f"<h1>Guide</h1>{parts}<h3>Lantern</h3><p>A lantern.</p>")
+            self.reply(f"<h1>Guide</h1>{parts}<h3>Lantern</h3><p>{'A lantern hangs on every mooring post of the pier. ' * 8}</p>")
         elif path == "/long":
             self.reply(f"<h1>Long</h1><p>{WORDS * 20000}</p><pre>{'x' * 300000}</pre>")
         elif path == "/deep":
