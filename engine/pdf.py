@@ -336,15 +336,14 @@ def _date(info: dict, first: dict) -> str | None:
 
 
 def _list(numbers: list[int]) -> str:
-    shown = ", ".join(map(str, numbers[:15]))
-    return shown + (f" and {len(numbers) - 15} more" if len(numbers) > 15 else "")
+    shown = ", ".join(map(str, numbers[:5]))
+    return shown + (f" and {len(numbers) - 5} more" if len(numbers) > 5 else "")
 
 
 def _notes(pages: list[dict], numbers: range) -> list[str]:
     """What could not be read on the given pages."""
     kinds = (
-        ("failed_tables", "Tables that could not be read reliably, left as plain text: page {}. "
-         "Check which column a number belongs to."),
+        ("failed_tables", "Tables not read reliably, so kept as plain text: page {}."),
         ("scanned", "Pages that are only a picture, so their text can't be read: {}."),
         ("unreadable", "Pages that could not be read: {}."),
     )  # fmt: skip

@@ -3,7 +3,8 @@ import time
 
 import pytest
 
-from engine.models import CONTRACT, KINDS, WARNING_CODES, EngineError, Hit
+from engine import fetch
+from engine.models import CONTRACT, KINDS, WARNING_CODES, EngineError, FetchedPage, Hit
 from tests.conftest import FakeProvider
 
 FIND = {"query": "harbour ferry", "role": None, "freshness": None}
@@ -40,8 +41,8 @@ def test_find_inspect_open(call, site):
     assert set(opened) == {"slice_id", "kind", "content", "date", "warnings"}
     assert opened["slice_id"] == top["slice_id"] and opened["kind"] in KINDS
     assert opened["content"].startswith("Harbour ferry\n\nThe ferry crosses")
-    assert "\nTimetable\nWeekend departures\nDay | First | Last\n" in opened["content"]
-    assert "\nTimetable\nTimes are departures from the north pier.\n" in opened["content"]
+    timetable = "\nTimetable\nTimes are departures from the north pier.\nWeekend departures\nDay | First | Last\n"
+    assert timetable in opened["content"]  # in page order
     assert opened["date"] == "2026-03-04"
     assert codes(call("/open", url=url, slice_id=top["slice_id"])) == set()
 
@@ -174,26 +175,60 @@ def test_reply_sizes_and_counts(make_client, site):
     assert len(found.content) <= 65536 and len(found.json()["results"]) == 10
     assert all(len(r["why"]) <= 300 for r in found.json()["results"])
     many = call("/inspect", url=site.url + "/many", query="x")
-    assert len(many.content) <= 65536 and 0 < len(many.json()["outline"]) <= 45
+    assert len(many.content) <= 2000 and 0 < len(many.json()["outline"]) <= 6
     assert codes(many) == {"partial"}
     url = site.url + "/long"
     outline = call("/inspect", url=url, query="fox").json()["outline"]
-    assert 10 < len(outline) <= 45
+    assert 0 < len(outline) <= 6
     assert all(1 <= len(s["slice_id"]) <= 200 for s in outline)
-    for item in outline[::5]:
+    for item in outline:
         opened = call("/open", url=url, slice_id=item["slice_id"])
         assert opened.status_code == 200 and len(opened.content) <= 262144
 
 
-def test_a_long_page_lists_its_main_sections_and_says_what_is_missing(call, site):
-    reply = call("/inspect", url=site.url + "/parts", query="lantern").json()
-    titles = [s["title"] for s in reply["outline"]]
-    assert titles[0] == "Lantern"
-    assert {f"Part {i}" for i in range(6)} <= set(titles)
-    total = 6 * 20 + 1  # each "Part intro." is joined to its first topic
-    left_out = total - len(titles)
-    assert reply["warnings"][-1]["code"] == "partial"
-    assert reply["warnings"][-1]["detail"].startswith(f"{left_out} of {total} slices were left out.")
+def test_a_long_page_lists_a_few_sections_and_every_other_can_be_asked_for(call, site):
+    def inspect(query):
+        reply = call("/inspect", url=site.url + "/parts", query=query)
+        assert len(reply.content) < 800
+        return [item["title"] for item in reply.json()["outline"]], reply.json()["warnings"]
+
+    titles, warnings = inspect("lantern")
+    assert titles[0] == "Lantern" and len(titles) <= 6
+    assert warnings[-1]["code"] == "partial" and "121 sections" in warnings[-1]["detail"]
+    for number in range(1, 20):
+        assert f"topic {number}" in inspect(f"topic {number}")[0][0].lower()
+
+
+def test_rows_of_a_long_table_open_the_same_after_a_restart(make_client, site, monkeypatch):
+    rows = "".join(f"<tr><td>Harbour {i}</td><td>{i}</td><td>{i * 7}</td></tr>" for i in range(900))
+    body = f"<h1>Ports</h1><table><tr><th>Port</th><th>Rank</th><th>Ships</th></tr>{rows}</table>"
+    page = site.url + "/ports"
+    async def serve(self, url, account=None, timeout_s=None):
+        return FetchedPage(url, 200, "text/html", body)
+
+    monkeypatch.setattr(fetch.Fetcher, "fetch", serve)
+    top = make_client()("/inspect", url=page, query="ships in Harbour 641").json()["outline"][0]
+    opened = make_client()("/open", url=page, slice_id=top["slice_id"]).json()
+    assert opened["content"] == "Ports\n\nPort | Rank | Ships\nHarbour 641 | 641 | 4487"
+    assert top["tokens"] < 20
+    for wrong in ("~", "~99999", "~5-2", "~x", "~1..2", "~0~1"):
+        bad = top["slice_id"].split("~")[0] + wrong
+        assert make_client()("/open", url=page, slice_id=bad).status_code == 404
+
+
+def test_a_sign_in_page_never_reads_like_an_empty_thread(make_client, monkeypatch):
+    async def serve(self, url, account=None, timeout_s=None):
+        text = "0 replies shown." if account is None else "Reply 1. Clean the filter."
+        body = f"<h1>Pump stops</h1><p>{text}</p>"
+        return FetchedPage(url, 401 if account is None else 200, "text/html", body)
+
+    monkeypatch.setattr(fetch.Fetcher, "fetch", serve)
+    call, page = make_client(), "https://forum.test/t/1"
+    account = {"username": "u", "password": "p", "login_url": "", "cookie": ""}
+    signed_in = call("/inspect", url=page, query="fix", account=account).json()["outline"][0]
+    opened = call("/open", url=page, slice_id=signed_in["slice_id"])
+    assert codes(opened) == {"login_required"} and "0 replies" not in opened.text
+    assert "0 replies" not in call("/inspect", url=page, query="fix").text
 
 
 def test_time_budget(make_client, site):

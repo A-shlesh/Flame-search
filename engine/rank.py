@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
+from functools import lru_cache
 
 from urllib.parse import unquote, urlsplit
 
@@ -550,6 +551,7 @@ def bm25(query: str, texts: Sequence[str]) -> list[float]:
 DATE_WORDS = frozenset(
     "january february march april may june july august september october november december".split()
 )
+MONTHS = {word[:3] for word in DATE_WORDS}
 
 
 def _is_date_word(word: str) -> bool:
@@ -562,38 +564,154 @@ def _name_words(text: str) -> set[str]:
     return {word[:-2] + "y" if word.endswith("ie") else word for word in words}
 
 
-def table_score(item: Slice, query: str) -> float:
-    """0 to 2: how well a table's row names, title and dates match the question.
+ASIDE = re.compile(r"\([^)]*\)|\[[^\]]*\]|[*†‡§]")  # "Japan (JPN)*", "Inventories [4]"
+NAME_WORDS = 10  # a cell with more words is a description, not a name
+
+
+def _names(row: str) -> list[set[str]]:
+    """The words of each cell that names something."""
+    found = []
+    for cell in row.split(" | "):
+        words = _name_words(ASIDE.sub(" ", cell)) or _name_words(cell)
+        if len(words) <= NAME_WORDS and any(
+            re.search(r"[^\W\d_]", word) and not _is_date_word(word) for word in words
+        ):
+            found.append(words)
+    return found
+
+
+@lru_cache(50_000)
+def _stem(word: str) -> str:
+    """The start of a word, so that "orthodoxy" finds "orthodox" and "opening" finds "opened"."""
+    return re.sub(r"(?<=\w{4})(?:ing|ed|er|or)$", "", word)[:6]
+
+
+def _stems(text: str) -> list[str]:
+    return [_stem(word) for word in tokenize(text)]
+
+
+def _asked(query: str) -> set[str]:
+    """The words of a question to compare names with. A "birth year" stands in a row "Born"."""
+    words = _name_words(query)
+    return words | {"born", "birth"} if words & {"born", "birth"} else words
+
+
+def named_rows(rows: Sequence[str], query: str) -> dict[int, set[str]]:
+    """Rows with a cell whose whole name is in the question: row number -> the words they share.
+
+    "Total assets" is left out if "Total current assets" was asked for and found.
+    """
+    asked = _asked(query)
+    found = {}
+    for number, row in enumerate(rows):
+        names = [name for name in _names(row) if name <= asked]
+        if names:
+            found[number] = max(names, key=len)
+    every = {frozenset(name) for name in found.values()}
+    return {n: name for n, name in found.items() if not any(name < other for other in every)}
+
+
+YEARS = r"\b(?:1\d|20)\d\d\b"
+ANSWERS = [  # what a question asks for, how a text that says it looks, and what that is worth
+    (re.compile(r"\b(?:birth|born)\b", re.I),
+     re.compile(rf"\bborn\b.{{0,80}}{YEARS}|\bbirth\b.{{0,40}}{YEARS}|\([^()]{{0,60}}{YEARS}\s?[-–—]", re.I | re.S), 0.4),
+    (re.compile(r"\bv\.? .*\b(?:hold|holding|held)\b", re.I),
+     re.compile(r"\bwe (?:\w+ )?(?:hold|conclude|reaffirm)\b", re.I), 0.6),
+    (re.compile(r"\b(?:prices?|pricing|costs?|fees?|charges?|paid|plans?)\b", re.I),
+     re.compile(r"[$€£¥]\s?\d"), 0.3),
+]
+DATED = re.compile(r"(\w+) (?:year|date)\b|\b(?:year|date) (\w+)", re.I)  # "opening year"
+
+
+def answer_score(text: str, query: str) -> float:
+    """More than 0 if a text gives the kind of thing asked for: a birth date, a ruling, a price."""
+    score = max((worth for asks, gives, worth in ANSWERS if asks.search(query) and gives.search(text)), default=0)
+    for words in DATED.findall(query):
+        for word in filter(None, words):
+            if word.lower() not in STOPWORDS and re.search(
+                rf"\b{re.escape(_stem(word.lower()))}\w*\W.{{0,60}}{YEARS}", text, re.I | re.S
+            ):
+                score = max(score, 0.4)
+    return score
+
+
+def line_scores(lines: Sequence[str], query: str) -> list[float]:
+    """How much of the question each line shares. Words few lines have count more."""
+    asked = {_stem(word) for word in _name_words(query)}
+    words = [set(_stems(line)) for line in lines]
+    counts = Counter(word for line in words for word in line & asked)
+    weights = {word: math.log(1 + len(lines) / count) for word, count in counts.items()}
+    extra = max(weights.values(), default=0)
+    return [
+        sum(weights[word] for word in shared) + (extra if shared and answer_score(line, query) else 0)
+        for line, shared in ((line, found & asked) for line, found in zip(lines, words))
+    ]
+
+
+def named_columns(header: str, query: str) -> set[str]:
+    """The words of all column names that stand in the question in full."""
+    asked = _asked(query)
+    return set().union(*(name for name in _names(header) if name <= asked))
+
+
+def _dates(text: str) -> set[str]:
+    """Days, months and years, with "December" and "Dec" as one."""
+    words = {word[:3] if word[:3] in MONTHS else word for word in tokenize(text) if word.isalnum()}
+    return {word for word in words if word in MONTHS or _is_date_word(word)}
+
+
+def _word_weights(texts: Sequence[set[str]], query: str) -> dict[str, float]:
+    """The words of the question without dates. Words few texts have count more."""
+    asked = _asked(query)
+    asked = {word for word in asked if not _is_date_word(word)} or asked
+    counts = {word: sum(word in text or word[:-1] + "ie" in text for text in texts) for word in asked}
+    return {word: math.log(1 + len(texts) / count) if count else 1.0 for word, count in counts.items()}
+
+
+def table_score(item: Slice, query: str, weights: dict[str, float] | None = None) -> float:
+    """0 to 4.5: how well a table's row names, title, columns and dates match the question.
 
     Long tables lose out in BM25, though one row may be exactly what was asked for.
     """
     if item.kind != "table":
         return 0.0
-    asked = _name_words(query)
-    dates = {word for word in asked if _is_date_word(word)}
-    words = asked - dates
+    weights = weights or _word_weights([], query)
+    whole = sum(weights.values()) or 1
 
     def match(name: str) -> float:
-        named = _name_words(name)
-        shared = len(named & words)
-        return shared * shared / (len(named) * len(words)) if shared else 0.0
+        named = _name_words(ASIDE.sub(" ", name))
+        shared = named & weights.keys()
+        return len(shared) / len(named) * sum(weights[word] for word in shared) / whole if named else 0
 
     lines = item.text.split("\n")
-    score = max(match(line.split(" | ")[0]) for line in lines) + match(item.title) / 2
-    if score and dates:
-        top = _name_words("\n".join((item.title, *lines[:3])))
+    score = match(item.title)
+    rows = set().union(*named_rows(lines[1:], query).values())
+    columns = named_columns(lines[0], query)
+    if rows or len(columns) > 1:
+        named = (rows | columns) & weights.keys()
+        score += (3 if rows else 1.5) * sum(weights[word] for word in named) / whole
+    else:
+        score = score / 2 + max(match(line.split(" | ")[0]) for line in lines)
+    if score and (dates := _dates(query)):
+        top = _dates("\n".join((item.title, *lines[:3])))
         score += len(dates & top) / len(dates) / 2
     return score
 
 
-def slice_scores(slices: Sequence[Slice], query: str) -> list[float]:
-    """Word match from 0 to 1, plus table_score.
+def slice_scores(slices: Sequence[Slice], query: str, full_query: str = "") -> list[float]:
+    """Word match from 0 to 1, plus table_score, which gets the question in full.
 
     The top heading is left out: every slice shares it, so it would only favour short ones.
     """
-    scores = bm25(query, ["\n".join((*s.path[1:], s.text)) for s in slices])
+    words = [tokenize("\n".join((*item.path[1:], item.text))) for item in slices]
+    scores = bm25(" ".join(_stems(query)), [" ".join(map(_stem, found)) for found in words])
     best = max(scores, default=0)
-    return [score / best + table_score(s, query) if best else 0.0 for score, s in zip(scores, slices)]
+    full_query = full_query or query
+    weights = _word_weights([set(found) for found in words], full_query)
+    return [
+        score / best + table_score(item, full_query, weights) if best else 0.0
+        for score, item in zip(scores, slices)
+    ]
 
 
 def rank_slices(slices: Sequence[Slice], query: str) -> list[Slice]:

@@ -9,7 +9,7 @@ import logging
 import pkgutil
 import time
 import traceback
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
-from . import rank, rerank, safety, search
+from . import rank, rerank, safety, search, sections
 from .config import Settings
 from .extract import count_tokens, extract
 from .fetch import PDF, Fetcher, account_applies
@@ -40,7 +40,6 @@ from .models import (
     Warning,
 )
 from .pdf import read_pdf
-from .sections import tidy
 
 log = logging.getLogger("engine")
 
@@ -49,9 +48,6 @@ FIND_LIMIT = INSPECT_LIMIT = 64 * KIB
 OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_WARNINGS = 10, 20
-# Pages with more slices than LIST_ALL get a short outline: best matches, then main sections.
-LIST_ALL, BEST, MAIN_SECTIONS = 40, 20, 25
-MINOR_PLACES = 2  # how far a minor slice drops in the ranking
 SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
 OPEN_TOP, OPEN_EACH_S = 12, 5.0  # how many results /find opens, and for how long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
@@ -131,29 +127,6 @@ def _fit_list(payload: dict, key: str, limit: int) -> bool:
             del items[index:]
             return True
     return False
-
-
-def _main_sections(slices: Sequence[Slice]) -> list[Slice]:
-    """The first slice of each main section, by the shortest path that tells sections apart."""
-    slices = [item for item in slices if not item.minor]
-    for depth in range(1, max((len(item.path) for item in slices), default=0) + 1):
-        firsts: dict[tuple[str, ...], Slice] = {}
-        for item in slices:
-            firsts.setdefault(item.path[:depth], item)
-        if len(firsts) > 1:
-            return list(firsts.values())
-    return []
-
-
-def _outline(slices: Sequence[Slice], ranked: list[Slice]) -> list[Slice]:
-    """What /inspect lists: everything on a short page, else the best and the main sections."""
-    places = {item.slice_id: i + MINOR_PLACES * item.minor for i, item in enumerate(ranked)}
-    ranked = sorted(ranked, key=lambda item: (places[item.slice_id], item.minor))
-    if len(slices) <= LIST_ALL:
-        return ranked
-    best = ranked[:BEST]
-    sections = [item for item in _main_sections(slices) if item not in best]
-    return best + sections[:MAIN_SECTIONS]
 
 
 def _as_dicts(warnings: tuple[Warning, ...]) -> list[dict]:
@@ -337,34 +310,29 @@ def create_app(
 
     async def inspect(call: InspectIn) -> bytes:
         doc, warnings = await load(call.url, call.login())
-        doc = tidy(doc)
-        ranked = await asyncio.to_thread(rerank.order_slices, doc.slices, call.query)
+        slices = sections.whole_tables(sections.tidy(doc).slices)
+        ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
+        listed = await asyncio.to_thread(sections.outline, ranked, call.query)
         payload = {
             "outline": [
                 {
                     "slice_id": item.slice_id,
                     "kind": item.kind,
-                    "title": item.title,
-                    "tokens": count_tokens(item.content),
+                    "title": sections.short_title(item, listed),
+                    "tokens": count_tokens(sections.content(item)),
                 }
-                for item in _outline(doc.slices, ranked)
+                for item in listed
             ],
             "warnings": _as_dicts(warnings),
         }
-        _fit_list(payload, "outline", INSPECT_LIMIT - 400)  # room for the warning below
-        if left_out := len(ranked) - len(payload["outline"]):
-            detail = (
-                f"{left_out} of {len(ranked)} slices were left out. Listed: the best matches and "
-                "the main sections. Inspect again with other words to find more."
-            )
+        if len(listed) < len(slices) or any("~" in item.slice_id for item in listed):
+            detail = f"Best parts of {len(slices)} sections. For others, inspect with other words."
             payload["warnings"].append(Warning("partial", detail).as_dict())
         return _encode(payload)
 
     async def open_(call: OpenIn) -> bytes:
         doc, page_warnings = await load(call.url, call.login(), slice_id=call.slice_id)
-        # The joined sections /inspect lists come first, then the finer ones page watch reports.
-        slices = (*tidy(doc).slices, *doc.slices)
-        found = next((s for s in slices if s.slice_id == call.slice_id), None)
+        found = sections.find(doc, call.slice_id)
         warnings = _as_dicts(page_warnings)
         if found is None:
             seen = {w["code"] for w in warnings}
@@ -374,13 +342,13 @@ def create_app(
         payload = {
             "slice_id": found.slice_id,
             "kind": found.kind,
-            "content": found.content,
+            "content": sections.content(found),
             "date": doc.date,
             "warnings": warnings,
         }
         body = _encode(payload)
         if len(body) > OPEN_LIMIT:  # Slices are far smaller; this guards new extractors.
-            payload["content"] = found.content[: OPEN_LIMIT // 8]
+            payload["content"] = payload["content"][: OPEN_LIMIT // 8]
             warnings.append(Warning("partial", "The slice was cut to fit the limit.").as_dict())
             body = _encode(payload)
         return body

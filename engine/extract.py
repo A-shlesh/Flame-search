@@ -352,6 +352,7 @@ class SliceBuilder:
 
     def table(self, caption: str, lines: list[str], header: str, kind: str = "table") -> None:
         self._end_mark()
+        self.flush()  # text above the table stays above it
         path = self._path()
         name = caption or (self.headings[-1][1] if self.headings else "")
         rows = [piece for line in lines for piece in _chop(line)]
@@ -838,6 +839,18 @@ def _plain_heading(line: str) -> tuple[int, str] | None:
     return heading_line(line)
 
 
+def _text_table(text: str) -> tuple[str, str, list[str], str] | None:
+    """(text before, column names, rows, text after) of a table drawn with "|" as in Markdown."""
+    lines = text.split("\n")
+    rule = next((i for i, line in enumerate(lines) if {"-", "|"} <= set(line) <= set("-|: \t")), 0)
+    if not rule or "|" not in lines[rule - 1]:
+        return None
+    end = next((i for i in range(rule, len(lines)) if "|" not in lines[i]), len(lines))
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines[rule - 1 : end]]
+    rows = [" | ".join(row) for row in rows]
+    return "\n".join(lines[: rule - 1]), rows[0], rows[2:], "\n".join(lines[end:])
+
+
 def _extract_text(page: FetchedPage) -> Document:
     parts = urlsplit(page.url)
     title = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]) or parts.hostname or ""
@@ -849,6 +862,13 @@ def _extract_text(page: FetchedPage) -> Document:
         if heading := _plain_heading(text.strip()):
             builder.heading(*heading)
             continue
+        if table := _text_table(text):
+            before, header, rows, text = table
+            if before.strip():
+                builder.block(Block(before))
+            builder.table("", rows, header)
+            if not text.strip():
+                continue
         if number := paragraph_number(text):
             builder.mark(number)
         builder.block(Block(text))
@@ -892,16 +912,16 @@ _MONTHS = {
     )
     for name in names.split()
 }
-_DATE = (
+DATE = (
     r"(\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}"
     r"|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})"
 )
 _UPDATED = re.compile(
     r"\b(?:last\s+(?:updated|modified|reviewed|revised|edited)|updated|revised|modified)"
-    r"(?:\s+on)?\s*:?\s*" + _DATE,
+    r"(?:\s+on)?\s*:?\s*" + DATE,
     re.I,
 )
-_PUBLISHED = re.compile(r"\b(?:published|posted)(?:\s+on)?\s*:?\s*" + _DATE, re.I)
+_PUBLISHED = re.compile(r"\b(?:published|posted)(?:\s+on)?\s*:?\s*" + DATE, re.I)
 
 
 def parse_date(value: str | None) -> str | None:
