@@ -39,3 +39,19 @@ def test_failover(status):
             await provider.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(403, text="sensitive upstream detail"),
+                                   httpx.Response(200, json={"results": {"web": None}})])
+def test_backup_errors_are_safe(reply):
+    from engine.models import EngineError
+
+    async def run():
+        provider = YouProvider("test-secret", httpx.MockTransport(lambda request: reply))
+        try:
+            with pytest.raises(EngineError, match=r"^You.com search failed\.$"):
+                await provider.search("example", 1, None)
+        finally:
+            await provider.aclose()
+
+    asyncio.run(run())
