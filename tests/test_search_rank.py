@@ -743,3 +743,17 @@ def test_a_site_search_is_also_asked_in_the_other_number():
     assert other_number("what is a field oven") == "field ovens"
     assert other_number("spare gaskets") == "spare gasket"
     assert other_number("lot BW-22") is None and other_number("oven") is None
+
+
+def test_a_page_that_surely_answers_is_kept_when_it_opens_slowly():
+    from engine import sources
+    from engine.models import Candidate
+    from engine.rank import order_candidates
+    query = "explorer who gave his name to the Fern River birth date"
+    sure = Hit("https://en.wikipedia.org/wiki/Ada_Fern", "Ada Fern")
+    text = "Fern River is a river in Dorn, named by an explorer. " * 4
+    other = Hit("https://en.wikipedia.org/wiki/Fern_River", "Fern River")
+    doc = Document(other.url, 200, other.title, None, (Slice("s-1", "section", other.title, (other.title,), text),))
+    sources._keep(query, [sure])
+    found = order_candidates([Candidate(other, doc), Candidate(sure, None, problem="timeout")], QueryContext(query))
+    assert found[0].hit.url == sure.url

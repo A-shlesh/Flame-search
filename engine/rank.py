@@ -1081,7 +1081,7 @@ def order_candidates(
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         if not c.doc:
             unread.add(hit.url)
-            score -= 1 if _is_named_source(hit, trust, context.query) else 5
+            score -= 1 if hit.url in known or _is_named_source(hit, trust, context.query) else 5
         if "outdated" in warnings or (c.doc and OLD.search(c.doc.title)):
             outdated.add(hit.url)
         score += _fact_score(hit, context.query, body)
@@ -1348,7 +1348,8 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
             continue  # raw data, or a page about another year
         if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
             continue  # a manual of another version
-        slow = c.problem == "timeout" and release and _is_release_page(item.hit, release.version)
+        slow = c.problem == "timeout" and (  # a page that surely answers is worth the wait
+            item.hit.url in known or release and _is_release_page(item.hit, release.version))
         if item is not first and (item.trust <= 0.2 or not (c.doc or slow) or _translated(item.hit, body, query)):
             continue
         address, words = _edition_free(item.hit.url), _shingles(body)
