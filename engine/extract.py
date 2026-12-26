@@ -50,6 +50,11 @@ CONTROLS = {"button", "select", "textarea", "noscript"}
 SKIP_LINK = re.compile(r"(?:skip|jump) to\b", re.I)
 EDIT_LINK = re.compile(r"\[\s*edit\s*\]", re.I)
 COPYRIGHT = re.compile(r"^(?:©|\(c\)|copyright\b)", re.I)
+WIKI_HEADER = re.compile(
+    r"\d+ languages|(?:add|edit) (?:languages|links)|from \w+, the free encyclopedia"
+    r"|this article (?:includes a list of|needs additional citations|relies) .*"
+    r"|\(?learn how and when to remove this message\)?", re.I | re.S
+)
 COOKIE_BOX = re.compile(r"cookie|consent|gdpr", re.I)
 COOKIE_TEXT = re.compile(
     r"\buses? (?:\w+ ){0,4}cookies|\bcookie (?:policy|settings|preferences|notice)"
@@ -712,7 +717,7 @@ class _HtmlReader:
         self._link_chars = 0
 
     def _is_clutter(self, text: str, link_chars: int) -> bool:
-        if EDIT_LINK.fullmatch(text):
+        if EDIT_LINK.fullmatch(text) or WIKI_HEADER.fullmatch(text):
             return True
         if NOTICE.search(text):
             return False

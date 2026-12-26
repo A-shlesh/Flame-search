@@ -10,7 +10,7 @@ from engine import rerank
 from engine.extract import extract
 from engine.models import EngineError, FetchedPage, Hit, Slice
 from engine.search import search_for_role
-from engine.sections import find, outline, tidy, whole_tables
+from engine.sections import content, find, outline, tidy, whole_tables
 
 LONG = "The harbour office keeps a record of every crossing and its weather. " * 12
 
@@ -247,6 +247,60 @@ def test_a_setting_comes_with_everything_said_about_it():
     found = asked(more, "MAX_SAIL initial value and error", first)
     assert found.text == "MAX_SAIL (0x02):\nThe largest sail.\nThe initial value is 16.\nOther values are an error."
     assert found.slice_id == "s-0123456789~2-3+s-0123456789-2~0-1"
+
+
+def article(name, lead, more):
+    """An article with a facts table: the page before tidy() and its title."""
+    facts = "<table><tr><th colspan=2>NAME</th></tr><tr><th>Born</th><td>12 June 1806 Dorn</td></tr><tr><th>Children</th><td>3</td></tr></table>"
+    top = "<div>61 languages</div><div>Edit links</div><div>From Harbourpedia, the free encyclopedia</div>"
+    body = f"<title>{name} - Encyclopedia</title><h1>{name}</h1>{top}{facts.replace('NAME', name)}<p>{lead}</p>{more}<h2>Legacy</h2><p>{LONG * 9}</p>"
+    return extract(FetchedPage("https://site.test/page", 200, "text/html", body))
+
+
+def first_of(raw, question):
+    slices = whole_tables(tidy(raw).slices)
+    first = outline(rerank.score_slices(slices, question, raw.title), question, raw.title, slices)[0]
+    assert find(raw, first.slice_id) == first
+    return content(first)
+
+
+def test_an_article_opens_with_its_first_paragraph_the_fact_and_no_page_header(reader):
+    lead = "Ada Tarn (12 June 1806 – 1 May 1869) was a Dornish engineer who designed the Tarn Bridge and other works."
+    more = "<h2>Naming</h2><p>The Tarn Observatory was launched on 9 May 1950 and is named after her, as the port decided.</p>"
+    opened = first_of(article("Ada Tarn", lead, more), "biography birth year of the engineer and launch of the observatory")
+    assert opened.startswith(f"Ada Tarn\n\n{lead}\nBorn | 12 June 1806 Dorn")
+    assert "launched on 9 May 1950" in opened
+    assert "languages" not in opened and "Edit links" not in opened and "Children" not in opened
+
+
+def test_empty_cells_never_move_a_value_to_another_column():
+    sheet = table("Balance Sheet", ["Current assets |  | ", "Inventories | 30 | 40", "Loans |  | 9"], " | Oct 1, 2023 | Oct 2, 2022")
+    assert content(sheet).split("\n")[2:] == [
+        "Balance Sheet | Oct 1, 2023 | Oct 2, 2022", "Current assets", "Inventories | 30 | 40", "Loans | (blank) | 9",
+    ]
+    codes = table("Codes", [" | CODE-A | 10 | ", " | CODE-B | 11 | "], "Alias | Name | Number | Note")
+    assert content(codes).split("\n")[2:] == ["Name | Number", "CODE-A | 10", "CODE-B | 11"]
+
+
+def test_the_courts_conclusion_comes_before_what_a_party_argues(reader):
+    top = "Doe v. Port"
+    case = [
+        section("start", "Opinion", "Justice Roe delivered the opinion of the Court.", top),
+        section("claim", "I", "The pilots contend that separate harbour schools for pilots cannot be equal.", top),
+        section("ruling", "II", "We conclude that separate harbour schools for pilots have no place.", top),
+    ]
+    question = "Doe v. Port majority opinion separate harbour schools pilots equal holding"
+    assert rerank.order_slices(case, question)[0].slice_id == "ruling"
+
+
+def test_a_named_section_that_was_split_opens_whole(reader):
+    first = section("s-0123456789", "Setting sail", "A master may set sail at dawn. " + LONG, "Port")
+    more = section("s-0123456789-2", "Setting sail", "The usual share of sail is 10%.", "Port")
+    rest = [section(f"r{i}", f"Part {i}", LONG * 4, top="Port") for i in range(12)]
+    page_order = [first, more, *rest]
+    ranked = rerank.score_slices(page_order, "setting sail share")
+    found = outline(ranked, "setting sail share", "", page_order)[0]
+    assert found.text == f"{first.text}\n{more.text}"
 
 
 # --- the model ---

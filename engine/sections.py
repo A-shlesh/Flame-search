@@ -18,8 +18,8 @@ from dataclasses import replace
 
 from .extract import DATE, NOTICE, SLICE_CHARS, YEAR, count_tokens, parse_date
 from .models import Document, Slice
-from .rank import PRICE, figures_score, is_named, line_scores, named_columns, named_rows
-from .rerank import Scored, pieces
+from .rank import CORE, EVENTS, NEAR, PRICE, SAME, YEARS, figures_score, is_named, line_scores, named_columns, named_rows, tokenize
+from .rerank import LINK_LISTS, Scored, pieces
 
 SHORT_PAGE = 600  # tokens
 TINY = 80  # tokens
@@ -145,6 +145,7 @@ def whole_tables(slices: Sequence[Slice]) -> list[Slice]:
 
 # --- only the lines that matter ---
 
+MOST_PARTS = 6  # slices opened as one
 SMALL_TABLE, FEW_LINES = 400, 6  # characters and lines; a table up to one of these stays whole
 SMALL_SECTION = 700
 LONG_PAGE = 2000  # tokens; sections of a shorter page stay whole
@@ -173,8 +174,9 @@ def focus(item: Slice, query: str, page_tokens: int, part: str = "") -> Slice:
 def find(doc: Document, slice_id: str) -> Slice | None:
     """The slice /inspect listed under this ID. `doc` is the page before tidy()."""
     if "+" in slice_id:
-        items = [find(doc, part) for part in slice_id.split("+", 1)]
-        return _together(items) if all(items) else None
+        ids = slice_id.split("+")
+        items = [find(doc, part) for part in ids[:MOST_PARTS]]
+        return _together(items) if all(items) and len(items) == len(ids) else None
     base, cut, places = slice_id.partition("~")
     # The joined sections come first, then the finer ones that page watch reports.
     slices = (*tidy(doc).slices, *doc.slices)
@@ -227,7 +229,7 @@ def _rows(lines: list[str], query: str) -> set[int]:
         cells = [cell for cell in _cells(line)[1:] if cell.strip()]
         if not cells or not all(YEAR.fullmatch(cell) or not re.search(r"\d", cell) for cell in cells):
             break
-        if any(YEAR.fullmatch(cell) for cell in cells):
+        if any(YEAR.fullmatch(cell) for cell in cells) and len(set(_cells(line))) > 1:
             top.update(range(number + 1))
     named = [n for n in named_rows(lines, query) if n not in top]
     if len(named) == 1 and named[0] < 3 and not re.search(r"\d", lines[named[0]]):
@@ -300,7 +302,8 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
             if len(line) > DATED_LINE or TRIAL.search(line):
                 continue
             version = VERSION.search(re.sub(DATE, " ", line))
-            if not version and re.search(r"\b(?:first )?release", line, re.I) and not TRIAL.search(heading):
+            told = re.search(r"\brelease", line, re.I) or len(line) < 30 and re.search(r"\breleased\b", heading, re.I)
+            if not version and told and not TRIAL.search(heading):
                 version = VERSION.search(re.sub(DATE, " ", heading))
             day = _release_day(line, columns)
             if not version or not day or limit and day > limit:
@@ -393,6 +396,108 @@ def _following(item: Slice, slices: Sequence[Slice]) -> Slice | None:
     return next((other for other in slices if other.slice_id == wanted), None)
 
 
+# --- facts about a person or a place ---
+
+FACT = re.compile(
+    r"\b(?:birth|born|biography|namesake|named|design(?:ed|er)?|architect|founde[dr]|founding|opened|opening"
+    r"|dedicat\w+|launch\w*|prize|laureate|inventor)\b", re.I)
+SAYS = {  # what a question asks for: how a sentence says it
+    re.compile(r"\bnamesake|\bnamed\b", re.I): re.compile(r"\bnamed (?:\w+ )?(?:after|for|in)\b|\bin hono(?:u)?r of\b", re.I),
+    re.compile(r"\bdesign|\barchitect\b", re.I): re.compile(r"\bdesign(?:ed|s|er)?\b", re.I),
+    re.compile(r"\bprize|\blaureate", re.I): re.compile(r"\bprizes?\b.{0,80}\b(?:19|20)\d\d\b|\b(?:19|20)\d\d\b.{0,80}\bprizes?\b", re.I),
+}
+TOP = 8  # how many slices the head of an article takes
+TOPIC = re.compile(r"\b(?:names?|naming|etymology|opening|dedication|launch|design)\b", re.I)
+HATNOTE = re.compile(r"this (?:article|page) |for (?:other|the) |in this ", re.I)
+LONG_LINE = 1000  # characters
+
+
+def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
+    """For a question about a birth, an opening or a prize: the first paragraph of the article,
+    the rows of its facts table, and the sentence that says what these two don't."""
+    if not FACT.search(query) or re.search(r"\bv\. ", query):
+        return []
+    lead = _lead(slices[:TOP], page_title)
+    if not lead:
+        return []
+    found = [lead]
+    asked = {SAME.get(word) for word in tokenize(query)} & {*EVENTS, "awarded"}
+    for item in slices[:TOP]:
+        lines = item.text.split("\n")
+        if rows := _fact_rows(lines, asked, item.kind == "table"):
+            found.append(_part(item, lines, rows))
+            break
+    wanted = [NEAR[event] for event in EVENTS if event in asked]
+    wanted += [says for asks, says in SAYS.items() if asks.search(query)]
+    for says in wanted:
+        text = "\n".join(part.text for part in found)
+        if not says.search(text) and (part := _sentence(slices, query, says)):
+            found.append(part)
+    return [_together(found[:MOST_PARTS])]
+
+
+def _fact_rows(lines: list[str], asked: set[str], is_table: bool) -> list[int]:
+    """Rows such as "Born | 1815", or two short lines that say the same."""
+    found: list[int] = []
+    for number, line in enumerate(lines):
+        name, *values = _cells(line) if is_table else (line, *lines[number + 1 : number + 2])
+        name = name.split(" / ")[-1]  # after the group it stands in
+        if len(name) > 40 or not asked & {SAME.get(word) for word in tokenize(name)} or values[:1] == [name]:
+            continue
+        if is_table and "".join(values) or values and len(values[0]) < 80 and re.search(YEARS, values[0]):
+            found.extend([number] if is_table else [number, number + 1])
+    return found
+
+
+def _lead(slices: Sequence[Slice], page_title: str) -> Slice | None:
+    """The first paragraph of an article: it names its subject and says what that is."""
+    subject = set(tokenize(re.split(r"\s[-–—|]\s", page_title)[0]))
+    for item in slices:
+        lines = item.text.split("\n") if item.kind == "section" else []
+        for number, line in enumerate(lines):
+            if len(line) < 60 or not subject & set(tokenize(line[:40])) or HATNOTE.match(line):
+                continue
+            if re.search(r"\b(?:is|was|are|were) (?:an?|the|one)\b", line[:500]):
+                more = len(line) < 160 and number + 1 < len(lines) and 60 < len(lines[number + 1]) < LONG_LINE
+                return _part(item, lines, range(number, number + 1 + more))
+    return None
+
+
+def _sentence(slices: Sequence[Slice], query: str, says: re.Pattern) -> Slice | None:
+    """The paragraph that says what is asked for and shares most with the question."""
+    places = [
+        (item, number, line)
+        for item in slices
+        if item.kind == "section" and not any(LINK_LISTS.match(step) for step in item.path[1:])
+        for number, line in enumerate(item.text.split("\n"))
+        if 40 < len(line) <= LONG_LINE and says.search(line)
+    ]
+    if not places:
+        return None
+    scores = line_scores([line for _, _, line in places], query)
+    best = max(scores)
+    for n, (item, _, _) in enumerate(places):  # a section such as "Naming" or "Opening" is about it
+        scores[n] += best * bool(item.path and TOPIC.search(item.path[-1]) and says.search(places[n][2]))
+    item, number, _ = places[max(range(len(places)), key=lambda n: (scores[n], -n))]
+    return _part(item, item.text.split("\n"), [number])
+
+
+# --- a section the question names ---
+
+
+def _named_section(ranked: Sequence[Scored], slices: Sequence[Slice], query: str) -> list[Slice]:
+    """All parts of the best section, if the question names it and it was split."""
+    best = ranked[0].item if ranked else None
+    if not best or best.kind != "section" or len(best.path) < 2 or not is_named(_heading(best), query):
+        return []
+    start = next((item for item in slices if item.path == best.path and item.kind == "section"), best)
+    parts = [start]
+    while following := _following(parts[-1], slices):
+        parts.append(following)
+    fits = best in parts and sum(len(part.text) for part in parts) <= LONGEST + 300
+    return [_together(parts)] if 1 < len(parts) <= MOST_PARTS and fits else []
+
+
 # --- the outline ---
 
 FEW, SOME = 4, 6  # slices listed for a long page, and for a short one
@@ -401,29 +506,58 @@ NEARBY = 12  # how many slices are searched for a text that belongs to a price t
 BASE_PRICE = re.compile(
     r"\b(?:minimum|base|flat|starts? at|per (?:month|user|seat|year)|monthly)\b.{0,60}[$€£¥]\s?\d"
     r"|[$€£¥]\s?\d.{0,40}\b(?:per|a|/) ?(?:month|user|seat|year)\b", re.I)
+ALMOST, SHORT_PAIR = 0.7, 1200  # part of the best score, and characters of two slices together
+BLANK = "(blank)"
 TITLE_CHARS = 60
 
 
-def outline(ranked: Sequence[Scored], query: str, page_title: str = "") -> list[Slice]:
-    """The few best slices, each only with its lines that matter."""
-    slices = [found.item for found in ranked]
+def outline(
+    ranked: Sequence[Scored], query: str, page_title: str = "", in_order: Sequence[Slice] = ()
+) -> list[Slice]:
+    """The few best slices, each only with its lines that matter. `in_order` is the page itself."""
+    slices = in_order or [found.item for found in ranked]
     tokens = sum(count_tokens(item.text) for item in slices)
     if tokens <= LONG_PAGE:
         listed = ranked[:SOME]
     else:
         listed = [found for found in ranked[:FEW] if found.score >= CLOSE * ranked[0].score]
-    first = _release_slices(slices, query) or _definition(slices, query)
+    first = (
+        _release_slices(slices, query)
+        or _definition(slices, query)
+        or _facts(slices, query, page_title)
+        or _named_section(ranked, slices, query)
+    )
+    special = bool(first)
     taken = {part.partition("~")[0] for item in first for part in item.slice_id.split("+")}
     for found in listed:
         if found.item.slice_id in taken:
             continue
-        if len(found.item.text) <= FIGURES_TABLE and figures_score(found.item, query, page_title):
-            first.append(found.item)
+        if figures_score(found.item, query, page_title):
+            first.append(_figures(found.item, query, tokens))
         else:
             first.append(focus(found.item, query, tokens, found.part))
+    if first and not special and first[0].kind == "section":
+        first[0] = _with_next_best(first[0], ranked, query, tokens)
     if first and PRICE.search(first[0].text) and figures_score(first[0], query, page_title):
         first[0] = _with_base_price(first[0], ranked, query, tokens)
     return first
+
+
+def _with_next_best(first: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:
+    """The first slice with another good one that says more of what was asked, if both are short."""
+    if tokens <= LONG_PAGE:
+        return first
+    base = first.slice_id.partition("~")[0]
+    others = [
+        focus(found.item, query, tokens, found.part)
+        for found in ranked[:4]
+        if found.item.kind == "section" and found.item.slice_id != base
+        and found.score >= ALMOST * ranked[0].score
+    ]
+    others = [item for item in others if len(first.text) + len(item.text) <= SHORT_PAIR]
+    said, *shared = line_scores([first.text, *(first.text + item.text for item in others)], query)
+    best = max(range(len(others)), key=lambda n: shared[n], default=None)
+    return _together([first, others[best]]) if others and shared[best] > said else first
 
 
 def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:
@@ -438,11 +572,25 @@ def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens:
     return table
 
 
+def _figures(table: Slice, query: str, tokens: int) -> Slice:
+    """A table of prices or limits: whole, or the rows on memory, time and the like."""
+    lines = table.text.split("\n")
+    if len(table.text) <= FIGURES_TABLE:
+        return table
+    core = [n for n, line in enumerate(lines) if n and CORE.search(line.split(" | ")[0])]
+    if table.kind == "table" and core and not named_rows(lines, query):
+        return _part(table, lines, {0, *core[:FEW_ROWS]})
+    return focus(table, query, tokens)
+
+
 def _together(items: list[Slice]) -> Slice:
-    """Two slices opened as one. The ID names both."""
-    last = items[-1]
-    text = "\n".join(item.text for item in items)
-    return replace(last, slice_id="+".join(item.slice_id for item in items), text=text)
+    """Several slices opened as one. The ID names them all."""
+    if len(items) == 1:
+        return items[0]
+    text = "\n".join(_clear_rows(item) for item in items)
+    slice_id = "+".join(item.slice_id for item in items)
+    path = items[0].path[:1] if any(item.kind == "table" for item in items) else items[0].path
+    return replace(items[0], slice_id=slice_id, kind="section", path=path, text=text)
 
 
 PAGES = re.compile(r"pages? \d.*")  # the last step of a path in a PDF
@@ -473,4 +621,28 @@ def _shorten(text: str) -> str:
 def content(item: Slice) -> str:
     """What /open returns: the slice's own heading, a blank line, then the source text."""
     heading = _heading(item)
-    return "\n\n".join(filter(None, (heading, item.text)))
+    return "\n\n".join(filter(None, (heading, _clear_rows(item))))
+
+
+def _clear_rows(item: Slice) -> str:
+    """The text of a table without empty cells, so that no value seems to move to another column.
+
+    Columns without any value are left out, an empty corner gets the table's name, and other
+    empty cells say so.
+    """
+    if item.kind != "table":
+        return item.text
+    header, *rows = [[cell.strip() for cell in _cells(line)] for line in item.text.split("\n")]
+    full = [row for row in rows if len(row) == len(header) and sum(map(bool, row)) > 1]
+    used = [n for n in range(len(header)) if not full or any(row[n] for row in full)]
+    lines = []
+    for number, row in enumerate([header, *rows]):
+        if len(row) == len(header) and sum(map(bool, row)) > 1:
+            row = [row[n] for n in used]
+            if not number and not row[0]:
+                row[0] = _heading(item) or BLANK
+            row = [cell or BLANK for cell in row]
+        else:
+            row = list(filter(None, row)) if sum(map(bool, row)) == 1 else [cell or BLANK for cell in row]
+        lines.append(" | ".join(row))
+    return "\n".join(lines)

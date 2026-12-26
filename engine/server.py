@@ -314,7 +314,7 @@ def create_app(
         doc, warnings = await load(call.url, call.login())
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
-        listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title)
+        listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
         payload = {
             "outline": [
                 {

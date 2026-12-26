@@ -27,6 +27,7 @@ from .models import Slice
 from .rank import (
     FIGURES,
     MAIN_TABLE,
+    UNIT_PRICE,
     STOPWORDS,
     answer_score,
     figures_score,
@@ -221,14 +222,16 @@ LINK_LISTS = re.compile(
     r"|related (?:links|articles|pages|posts))\W*(?:\[edit\])?$",
     re.I,
 )
+PARTIAL = re.compile(r"\bqualif|\bgroup (?:stage|[a-l]\b)", re.I)  # only a part of a tournament
 COURT_WORDS = re.compile(r"majority|opinions?|holdings?|rules?|rulings?", re.I)
 ASIDES = re.compile(r"\brejected (?:ideas?|alternatives?|proposals?)\b", re.I)
 NOTES = re.compile(
-    r"fine print|(?:foot)?notes?|faqs?|frequently asked .*|examples?\b.*|how (?:to|can|do) .*|legacy .*", re.I
+    r"fine print|important|.*\bexamples?\b.*|(?:foot)?notes?|faqs?|frequently asked .*|examples?\b.*|how (?:to|can|do) .*|legacy .*", re.I
 )
 NEW_WORDS = 5
 # Taken off the score of side content, of text around a court's opinion, and of empty words.
 MINOR, SUMMARY, EMPTY = 0.6, 0.9, 9.0
+PRICED = 1.5  # added to a text on a pricing page that gives a price for each unit
 LATER = 0.1  # taken off each further table of prices or limits: the main one comes early
 
 
@@ -316,14 +319,21 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
         scores[i] += worth
     outside = _outside_opinion(slices, asked)
     figures = [figures_score(item, asked, page_title) for item in slices]
+    priced = re.search(r"\bpricing\b", page_title, re.I) and max(figures, default=0) < MAIN_TABLE
+    whole = re.search(r"\bfinal standings\b|\boverall\b|\ball rounds\b", asked, re.I)
     tables = 0
     for i, item in enumerate(slices):
-        if figures[i] and (figures[i] == MAIN_TABLE or MAIN_TABLE not in figures):
+        if figures[i] and (figures[i] >= MAIN_TABLE or max(figures) < MAIN_TABLE):
             scores[i] += max(figures[i] - LATER * tables, 0)
             tables += 1
         elif figures[i]:
             scores[i] -= SUMMARY  # it belongs to another product
-        if FIGURES.search(asked) and any(NOTES.fullmatch(step) for step in item.path[1:]):
+        if priced and item.kind == "section" and UNIT_PRICE.search(item.text):
+            scores[i] += PRICED
+        first_line = item.text.split("\n", 1)[0]
+        if whole and any(map(PARTIAL.search, item.path)) and "final" not in first_line.lower():
+            scores[i] -= SUMMARY
+        if FIGURES.search(f"{asked} {page_title}") and any(NOTES.fullmatch(step) for step in item.path[1:]):
             scores[i] -= SUMMARY
         scores[i] -= MINOR * item.minor + SUMMARY * outside[i]
         scores[i] -= EMPTY * _says_nothing_new(item, page_title)
