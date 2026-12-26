@@ -161,7 +161,7 @@ of `/inspect`.
   counting `/inspect` and `/open` together. Aim for 95%.
 
 **Phase 2. Blocker 7: charts and tables**
-- PDFs: `pypdfium2` for fast text, `pdfplumber` for tables. Avoid PyMuPDF, because its AGPL licence
+- PDFs: `pypdfium2` for text and lines, own table reader (`pdfplumber` mixed up columns). Avoid PyMuPDF, because its AGPL licence
   is awkward for us. Read multi-column pages one column at a time, and test this: tools often mix them.
 - Tables: every value stays with its row and column name. Repeat headers when a table is split.
 - Charts: read data from SVG text, embedded JSON, captions and alt text. Never guess a value.

@@ -7,10 +7,11 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from conftest import Site
+from conftest import FakeProvider, Site
+from engine import server
 from engine.fetch import Fetcher, _same_document
 from engine.login import make_authenticator
-from engine.models import EngineError
+from engine.models import EngineError, Hit
 
 
 @pytest.fixture
@@ -139,6 +140,35 @@ def test_slow_later_page_keeps_the_first(site, make_client, forum):
     client = make_client(timeout_s=0.8)
     result = client("/inspect", url=site.url + "/slow", query="first").json()
     assert result["outline"] and "partial" in {w["code"] for w in result["warnings"]}
+
+
+def test_time_left_limits_later_pages(site, forum):
+    async def run():
+        fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", site.port)}))
+        try:
+            start = time.monotonic()
+            page = await fetcher.fetch(site.url + "/slow", seconds=0.5)
+            return page, time.monotonic() - start
+        finally:
+            await fetcher.aclose()
+
+    page, took = asyncio.run(run())
+    assert "First part" in page.text and page.truncated and took < 1.2
+
+
+def test_find_keeps_a_thread_whose_later_page_is_slow(site, make_client, forum, monkeypatch):
+    opened = []
+
+    async def keep(found, context):
+        opened.extend(found)
+        return server.rank.rank_hits([item.hit for item in found], context)
+
+    monkeypatch.setattr(server.rank, "rank_candidates", keep)
+    monkeypatch.setattr(server, "OPEN_EACH_S", 1.0)  # page 2 takes 1.5 seconds
+    client = make_client(FakeProvider([Hit(site.url + "/slow", "Thread", "", None)]))
+    client("/find", query="first part", role=None, freshness=None)
+    assert not opened[0].problem and "First part" in opened[0].doc.slices[0].text
+    assert [w.code for w in opened[0].warnings] == ["partial"]
 
 
 @pytest.mark.parametrize("body, kind", [(b"%PDF-1.7", "application/pdf"), (b"\x00\x01", None)])

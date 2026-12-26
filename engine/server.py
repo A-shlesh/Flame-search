@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException
 from . import rank, safety, search
 from .config import Settings
 from .extract import count_tokens, extract
-from .fetch import Fetcher, account_applies
+from .fetch import PDF, Fetcher, account_applies
 from .models import (
     CONTRACT,
     Account,
@@ -38,6 +38,7 @@ from .models import (
     Slice,
     Warning,
 )
+from .pdf import read_pdf
 
 log = logging.getLogger("engine")
 
@@ -189,9 +190,13 @@ def _make_hook(module: ModuleType | None, factory: str) -> Any:
         return None
 
 
-def _read(page: FetchedPage) -> tuple[Document, tuple[Warning, ...]]:
-    doc, warnings = safety.clean(extract(page))
-    return doc, tuple(warnings)
+def _read(
+    page: FetchedPage, deadline: float, slice_id: str
+) -> tuple[Document, tuple[Warning, ...]]:
+    is_pdf = page.content_type == PDF
+    found = read_pdf(page, deadline, slice_id) if is_pdf else extract(page)
+    doc, warnings = safety.clean(found)
+    return doc, (*(Warning("partial", note) for note in found.notes), *warnings)
 
 
 # --- app ------------------------------------------------------------------------------
@@ -230,23 +235,33 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-    async def load(url: str, account: Account | None) -> tuple[Document, tuple[Warning, ...]]:
-        """Fetch, extract and clean one page. Extras get this as request.app.state.load."""
-        page = await fetcher.fetch(url, account)
+    async def load(
+        url: str, account: Account | None, seconds: float | None = None, slice_id: str = ""
+    ) -> tuple[Document, tuple[Warning, ...]]:
+        """Fetch, extract and clean one page. Extras get this as request.app.state.load.
+
+        `seconds` is the time left. With a `slice_id`, a PDF is only read as far as needed.
+        """
+        seconds = settings.time_budget_s if seconds is None else seconds
+        deadline = time.monotonic() + seconds - min(1.5, seconds / 6)  # time left to reply
+        page = await fetcher.fetch(url, account, deadline - time.monotonic())
         if page.status in (403, 429, 451, 503):
             raise EngineError("blocked", f"The site refused the request (HTTP {page.status}).")
         if page.status >= 400 and page.status not in (401, 404, 410):
             raise EngineError("internal", f"The site answered HTTP {page.status}.")
-        if page not in pages:
-            pages[page] = await asyncio.to_thread(_read, page)
-        return pages[page]
+        if page in pages:
+            return pages[page]
+        result = await asyncio.to_thread(_read, page, deadline, slice_id)
+        if result[0].complete:  # a result cut short must be read again next time
+            pages[page] = result
+        return result
 
     async def open_hit(hit: Hit, account: Account | None, seconds: float) -> Candidate:
         """Open one search result. Never raises: a page that fails is reported as such."""
         doc, warnings, problem = None, (), ""
         try:
             async with asyncio.timeout(seconds):
-                doc, warnings = await load(hit.url, account)
+                doc, warnings = await load(hit.url, account, seconds)
             if doc.status in (404, 410):
                 problem = "not_found"
         except TimeoutError:
@@ -331,7 +346,7 @@ def create_app(
         return _encode(payload)
 
     async def open_(call: OpenIn) -> bytes:
-        doc, page_warnings = await load(call.url, call.login())
+        doc, page_warnings = await load(call.url, call.login(), slice_id=call.slice_id)
         found = next((s for s in doc.slices if s.slice_id == call.slice_id), None)
         warnings = _as_dicts(page_warnings)
         if found is None:

@@ -351,24 +351,30 @@ class Fetcher:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def fetch(self, url: str, account: Account | None = None) -> FetchedPage:
+    async def fetch(
+        self, url: str, account: Account | None = None, seconds: float | None = None
+    ) -> FetchedPage:
+        """`seconds` is the time left. When it runs out, the pages that did arrive are returned."""
         url = check_url(url)
         if not account_applies(account, url, url):
             account = None
         key = self._cache.key(url, account)
         page = self._cache.get(key)
         if page is None:
-            page = await self._fetch_http(url, account)
+            page = await self._fetch_http(url, account, seconds)
             if self._renderer and self._renderer.wants(page):
                 page = await self._renderer.render(url, account)
             if page.status == 200 and not page.truncated:
                 self._cache.put(key, page)
         return page
 
-    async def _fetch_http(self, url: str, account: Account | None) -> FetchedPage:
-        deadline = time.monotonic() + self._timeout_s
+    async def _fetch_http(
+        self, url: str, account: Account | None, seconds: float | None
+    ) -> FetchedPage:
+        seconds = self._timeout_s if seconds is None else min(self._timeout_s, seconds)
+        deadline = time.monotonic() + seconds
         try:
-            async with asyncio.timeout(self._timeout_s + 0.5):
+            async with asyncio.timeout(seconds + 0.5):
                 if account and account.login_url:
                     account = replace(account, login_url=check_url(urljoin(url, account.login_url)))
                 cookie = account.cookie if account else ""
