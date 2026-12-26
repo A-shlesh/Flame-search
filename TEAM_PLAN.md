@@ -107,7 +107,7 @@ inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 - Everyone uses the same `.env`, which holds one Gemini key per person (`GEMINI_API_KEY_1` to `_4`).
   Set `GEMINI_KEY_NUMBER` to your owner number, so each laptop uses its own key. Without a key,
   `ask_json` returns None and the normal rules are used.
-- The same key works for all four models. Keep the model list in one place. Use a low thinking level,
+- The same key works for all four models. The list comes from `GEMINI_MODELS` in `.env`. Use a low thinking level,
   because these models are stronger but can be slower.
 - Make at most one successful AI call per request, and try at most two models within the time limit. Cache answers by a hash of the input.
 - After an error or a 429, skip that model for a minute and use the next one.
