@@ -1,6 +1,7 @@
 """Local browser checks. Run with -s to show the warm-browser comparison."""
 
 import asyncio
+import time
 from statistics import median
 from time import perf_counter
 
@@ -30,6 +31,28 @@ def app(site, monkeypatch):
         elif path == "/linked":
             handler.reply('<script type="application/ld+json">'
                           '{"articleBody":"Seats available."}</script>')
+        elif path == "/catalog":
+            handler.reply("""<div id="app"></div><script>
+                const box = document.querySelector('#app');
+                box.textContent = 'Library';
+                fetch('/entries').then(r => r.text()).then(value => {
+                    box.textContent = 'Results';
+                    setTimeout(() => box.textContent += ' ' + value, 110);
+                });
+            </script>""")
+        elif path == "/entries":
+            time.sleep(0.45)
+            handler.reply("New arrivals", content_type="text/plain")
+        elif path == "/navigation":
+            handler.reply("""<div class="header"><h1><a href="/">Home</a></h1></div>
+                <div class="menu"><a href="/account">Members</a></div>
+                <div id="entries"></div><script>
+                const item = document.createElement('p');
+                item.textContent = ['Library', 'hours'].join(' ');
+                document.querySelector('#entries').appendChild(item);
+                </script>""")
+        elif path == "/static":
+            handler.reply('<nav>Home</nav><p>Yes.</p><script>document.title = "Home"</script>')
         elif path == "/app":
             handler.reply('<header>Forum</header><main id="root">Loading...</main><img src="/photo">'
                           '<script src="/client.js"></script>')
@@ -118,6 +141,24 @@ def test_browser_contexts_and_redirects(app):
             assert "Redirect refused" in page.text and not page.truncated
             assert "/to-local" in app.seen and "/ferry.html" not in app.seen
             assert renderer.browser is browser and not browser.contexts
+        finally:
+            await fetcher.aclose()
+            await renderer.aclose()
+
+    asyncio.run(run())
+
+
+def test_menu_and_delayed_catalog(app):
+    async def run():
+        renderer = Browser()
+        fetcher = client(app, renderer)
+        try:
+            static = await fetcher.fetch(app.url + "/static")
+            assert "Yes." in static.text and renderer.driver is None
+            for path, expected in [("/catalog", "Results New arrivals"), ("/navigation", "Library hours")]:
+                page = await fetcher.fetch(app.url + path)
+                assert expected in page.text and not page.truncated
+            assert app.seen.count("/entries") == 1
         finally:
             await fetcher.aclose()
             await renderer.aclose()

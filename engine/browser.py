@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from collections import deque
 from dataclasses import replace
 from html import escape
@@ -26,6 +27,29 @@ def visible(html):
     tree = LexborHTMLParser(html)
     tree.strip_tags(["script", "style", "template", "noscript", "nav", "footer", "header"])
     return " ".join(tree.body.text(separator=" ").split()) if tree.body else ""
+
+
+def menu_shell(html):
+    tree = LexborHTMLParser(html)
+    scripts = tree.css("script")
+    writes = any(re.search(
+        r"document\.write(?:ln)?\s*\(|\.(?:append(?:Child)?|insertAdjacentHTML|prepend|html)\s*\(|"
+        r"\.(?:innerHTML|textContent)\s*=", node.text()
+    ) for node in scripts)
+    external = any(node.attributes.get("src") for node in scripts)
+    root = tree.css_first("main, [role=main], #root, #app, #__next") is not None
+    if not writes and not root:
+        return False
+    tree.strip_tags(["script", "style", "template", "noscript", "nav", "footer", "header"])
+    if not tree.body:
+        return True
+    for node in reversed(tree.css(".header, .menu, .footer, .navbar, .pager, .pagination, [role=navigation]")):
+        node.decompose()
+    tree.strip_tags(["a", "button"])
+    text = " ".join(tree.body.text(separator=" ").split())
+    if text and not LOADING.fullmatch(text):
+        return False
+    return writes or bool(root and external)
 
 
 def articles(data):
@@ -108,6 +132,43 @@ def routing(source, client, cookie, jar, limit):
     return handle
 
 
+# --- render readiness ---
+
+class PageActivity:
+    def __init__(self, url):
+        self.origin = _origin(url)
+        self.pending = set()
+        self.changed = time.monotonic()
+
+    def started(self, request):
+        if request.resource_type in ("xhr", "fetch") and _origin(request.url) == self.origin:
+            self.pending.add(request)
+            self.changed = time.monotonic()
+
+    def finished(self, request):
+        if request in self.pending:
+            self.pending.remove(request)
+            self.changed = time.monotonic()
+
+    async def settled(self, page, source, wants):
+        previous = ""
+        while True:
+            text = await page.evaluate(r"""() => {
+                const root = document.querySelector('#root, #app, #__next, main') || document.body;
+                if (!root || root.getAttribute('aria-busy') === 'true') return '';
+                return root.innerText.trim().replace(/\s+/g, ' ');
+            }""")
+            now = time.monotonic()
+            if text != previous:
+                self.changed = now
+                previous = text
+            elif text and not self.pending and now - self.changed >= 0.25:
+                html = await page.content()
+                if not self.pending and self.changed <= now - 0.25 and not wants(replace(source, text=html)):
+                    return html
+            await asyncio.sleep(0.075)
+
+
 # --- browser lifecycle ---
 
 class Browser:
@@ -123,6 +184,8 @@ class Browser:
             return False
         text = visible(page.text)
         if not text or LOADING.fullmatch(text) or (len(text) < 250 and JS_REQUIRED.search(text)):
+            return True
+        if len(text) < 500 and menu_shell(page.text):
             return True
         if len(text) >= 80:
             return False
@@ -184,26 +247,14 @@ class Browser:
 
             await context.route_web_socket("**/*", close_socket)
             page = await context.new_page()
+            activity = PageActivity(source.url)
+            page.on("request", activity.started)
+            page.on("requestfinished", activity.finished)
+            page.on("requestfailed", activity.finished)
             await page.goto(source.url, wait_until="domcontentloaded", timeout=2500)
             if not self.wants(source):
                 return await page.content()
-            await page.wait_for_function(
-                r"""() => {
-                    const body = document.body?.cloneNode(true);
-                    if (!body) return false;
-                    body.querySelectorAll('script,style,template,noscript,nav,footer,header')
-                        .forEach(node => node.remove());
-                    const root = body.querySelector('#root, #app, #__next') || body;
-                    const text = root.textContent.trim().replace(/\s+/g, ' ');
-                    return text && root.getAttribute('aria-busy') !== 'true'
-                        && !/^(loading( content)?|please wait|initializing)[.… ]*$/i.test(text)
-                        && !/enable javascript|javascript is required/i.test(text);
-                }""",
-                polling=75, timeout=1800,
-            )
-            html = await page.content()
-            if not self.wants(replace(source, text=html)):
-                return html
+            return await activity.settled(page, source, self.wants)
         finally:
             await context.close()
 
