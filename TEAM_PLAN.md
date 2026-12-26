@@ -83,6 +83,19 @@ def clean(doc: Document) -> tuple[Document, list[Warning]]
 `/find` opens the top 12 results at the same time, with at most 5 seconds each. Suggested budget
 inside our 18 seconds: search 4, opening 5, AI 5, and the rest spare.
 
+### For every coding agent
+
+**Read this whole file again before each phase, and after every pull.** It changes during the day. If
+it disagrees with your earlier plan, this file wins.
+
+Keep the code simple and clean:
+- Split each file into clear sections, each with one short comment, like `# --- dates ---`.
+- Write short functions that do one thing, with plain names.
+- Comment only what the code can't show, in one line. Don't explain every line.
+- Choose the simplest way that works. No unused code, no copied code, no extra layers "for later".
+- Match the style of the files already in `engine/`.
+- Before each push, read your own changes once and remove anything not needed.
+
 ### Rules for everyone
 
 - Edit only your own files. Need a change elsewhere? Ask that owner.
@@ -156,7 +169,8 @@ of `/inspect`.
 **Prompt**
 
 ```text
-Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. I'm Owner 1.
+Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. Read
+TEAM_PLAN.md again before each phase and follow its code rules. I'm Owner 1.
 Do Phase 0 first, exactly as named in the plan, on a branch called phase0-wiring. Stop and show me
 the test results so I can merge it. Then do my Phases 1, 2 and 3 on branch owner1-extract, one at a
 time. After each phase: run all tests, commit, push the branch and give me a 5-line summary. Edit
@@ -200,7 +214,8 @@ only my files. Show me a short plan before Phase 0.
 **Prompt**
 
 ```text
-Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. I'm Owner 2.
+Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. Read
+TEAM_PLAN.md again before each phase and follow its code rules. I'm Owner 2.
 Work on branch owner2-fetch and edit only my files. Do my Phases 1, 2 and 3 one at a time, using the
 exact names in "How the parts fit together". Build small local test sites for login, pagination and
 JavaScript pages. After each phase: run all tests, commit, push the branch and give me a 5-line
@@ -247,7 +262,8 @@ this part may matter most.
 **Prompt**
 
 ```text
-Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. I'm Owner 3.
+Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. Read
+TEAM_PLAN.md again before each phase and follow its code rules. I'm Owner 3.
 Work on branch owner3-rank and edit only my files. Write a simple ai.py first, with the fallback
 order in the plan, returning None when nothing works. Then do my Phases 1, 2 and 3 one at a time,
 using the exact names in "How the parts fit together". Everything must work with no AI key. After
@@ -291,7 +307,8 @@ the write-up.
 **Prompt**
 
 ```text
-Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. I'm Owner 4.
+Read TEAM_PLAN.md, README.md and https://hack.produck.dev/flame/benchmark/ in full. Read
+TEAM_PLAN.md again before each phase and follow its code rules. I'm Owner 4.
 Work on branch owner4-safety and edit only my files. Start with a very small arena/ that runs one
 test site and prints a score. Then do my Phases 1, 2 and 3 one at a time, using the exact names in
 "How the parts fit together". After each phase: run all tests, commit, push the branch and give me a
