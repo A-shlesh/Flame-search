@@ -121,3 +121,22 @@ def test_a_matching_page_title_does_not_lift_a_tiny_slice():
 def test_login_wall_wording(text, walled):
     doc = Document("u", 200, "t", None, (Slice("a", "section", "t", ("t",), text),))
     assert [w.code for w in check(doc)] == (["login_required"] if walled else [])
+
+
+def test_opened_evidence_and_role_change_first_result():
+    from engine.models import Candidate
+    from engine.rank import rank_candidates
+
+    texts = ["Cost pricing and billing fees", "API limits and implementation integration",
+             "Isolation permissions and patching vulnerabilities", "We measured 40 ms latency."]
+    texts += ["Top 10 latency tips"] * 3
+    found = []
+    for i, text in enumerate(texts):
+        hit = Hit(f"https://source{i}.test/", "Guide")
+        doc = Document(hit.url, 200, "Guide", None, (Slice("a", "section", "", (), text),))
+        found.append(Candidate(hit, doc))
+    for i, role in enumerate(["finance", "engineering", "security"]):
+        ranked = asyncio.run(rank_candidates(found, QueryContext("guide", role)))
+        assert ranked[0].hit == found[i].hit
+    ranked = asyncio.run(rank_candidates(found[3:], QueryContext("latency")))
+    assert ranked[0].hit == found[3].hit
