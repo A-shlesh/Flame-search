@@ -176,10 +176,10 @@ class Encyclopedia:
     def __init__(self, client: httpx.AsyncClient):
         self._client = client
         self._rest_until = 0.0
-        self._known: OrderedDict[str, tuple[list[Hit], bool]] = OrderedDict()
+        self._known: OrderedDict[str, tuple[list[Hit], int]] = OrderedDict()
 
-    async def search(self, query: str) -> tuple[list[Hit], bool]:
-        """The best articles, and whether the first one is surely about the asked subject. Never raises."""
+    async def search(self, query: str) -> tuple[list[Hit], int]:
+        """The best articles, and how many of the first surely answer (0 to 2). Never raises."""
         if query in self._known:
             return self._known[query]
         titles = _titles(query)
@@ -196,6 +196,15 @@ class Encyclopedia:
         if not lead and not BIRTH.search(query):
             lead = next(iter(intros), "")  # the thing itself, if nothing further is asked
             sure = bool(lead) and _word_set(lead) <= _word_set(query) and not _describes(query)
+            if not lead:  # "Fern glass entrance tower architect": found by search, and all its words were asked
+                asked = _word_set(query)
+                lead = next((name for name in notes if len(_word_set(name)) > 1 and _word_set(name) <= asked), "")
+                sure = bool(lead)
+        elif lead and (thing := _says_it(query, intros)) and thing != lead:
+            # "Namesake of X": the article on X says it, and the person's own article adds to it.
+            hits = self.pages([thing, lead], notes)
+            self._known[query] = hits, 2
+            return hits, 2
         hits = self.pages([*filter(None, [lead]), *intros, *notes], notes)
         if busy and not sure:
             return hits, sure  # worth asking again later
@@ -321,6 +330,15 @@ def _titles(query: str) -> list[str]:
 def _describes(query: str) -> bool:
     """True if the question describes its subject, as in "designer of X" or "longest river in X"."""
     return bool(SUPERLATIVE.search(query)) or any(re.search(asks, query, re.I) for asks, _ in RELATIONS)
+
+
+def _says_it(query: str, intros: dict[str, str]) -> str:
+    """The article on the thing the question names, if it states what is asked about it."""
+    if BIRTH.search(query):
+        return ""
+    says = [relation for asks, relation in RELATIONS if re.search(asks, query, re.I)]
+    named = [title for title in intros if _word_set(title) <= _word_set(query)]
+    return next((t for t in named if any(re.search(s, intros[t], re.I) for s in says)), "")
 
 
 def _plain(source: str) -> str:
@@ -629,7 +647,10 @@ class WithSources:
             for task in filter(None, (free, web)):
                 task.cancel()
         if articles:
-            found = Encyclopedia.pages(named_by_results(query, found)) + articles + found
+            people = named_by_results(query, found)
+            if trade := TRADES.search(query):  # several people may share the name
+                people = [title for name in people[:2] for title in (f"{name} ({trade[0].lower()})", name)] + people[2:]
+            found = Encyclopedia.pages(people) + articles + found
         return _unique(found, failure)
 
     async def _free(self, query: str) -> tuple[list[Hit], list[Hit]]:
@@ -647,7 +668,7 @@ class WithSources:
             if named := await self._existing(Encyclopedia.pages(titles), strict=True):
                 return named[:1], named[:1]
         articles, sure = await self._encyclopedia.search(query)
-        return articles, articles[:1] if sure else []
+        return articles, articles[: int(sure)]
 
     async def _existing(self, pages: Sequence[Hit], strict: bool = False, found: bool = False) -> list[Hit]:
         """Those of the known pages that are there, or don't say in time. /find still opens them.

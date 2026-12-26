@@ -226,6 +226,11 @@ QUARTER = re.compile(r"\b(?:first|second|third|fourth) quarter\b|\bQ[1-4]\b|\b10
 LEGAL = frozenset("the a of company corporation corp inc co com plc ltd llc group holding new de ag nv sa".split())
 
 
+SENTENCE = re.compile(r"^\W*(?:what|which|how|when|where|who|on|in|did|does|was|were|is|give|per|for|according)\b", re.I)
+NOT_NAMES = frozenset("usd form fy million millions billion billions k sec us january february march april may june "
+                      "july august september october november december".split())
+
+
 def issuer(query: str) -> list[str]:
     """The words of the company's name: what stands before the year or the kind of report."""
     before = re.split(
@@ -244,10 +249,12 @@ def _company(query: str, companies: list[dict]) -> dict | None:
         if named and re.search(rf"\b{re.escape(named['ticker'])}\b", query):
             return named
     fits = [c for c in companies if set(asked) <= set(_words(c["title"]))]
-    if not fits:  # "Fern widget net sales 2023": the name is followed by what is asked
-        capitals = {w for name in re.findall(r"\b[A-Z][\w&-]*", query) for w in _words(name)}
+    if not fits:  # "Fern widget net sales 2023", or a sentence: "What was Fern's revenue in 2023?"
+        sentence = bool(SENTENCE.match(query))
+        text = re.sub(SENTENCE.pattern, "", query, count=1, flags=re.I) if sentence else query
+        capitals = {w for name in re.findall(r"\b[A-Z][\w&-]*", text) for w in _words(name)} - NOT_NAMES
         named = [(set(_words(c["title"])) - LEGAL, c) for c in companies]
-        named = [(words, c) for words, c in named if words and words <= capitals and asked[0] in words]
+        named = [(words, c) for words, c in named if words and words <= capitals and (sentence or asked[0] in words)]
         return max(named, key=lambda pair: len(pair[0]), default=(None, None))[1]
     return min(fits, key=lambda c: len(set(_words(c["title"])) - set(asked) - LEGAL), default=None)
 

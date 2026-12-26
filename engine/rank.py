@@ -895,6 +895,13 @@ def _word_weights(texts: Sequence[set[str]], query: str) -> dict[str, float]:
     return {word: math.log(1 + len(texts) / count) if count else 1.0 for word, count in counts.items()}
 
 
+BREAKDOWN = re.compile(
+    r"\bsegments?\b|\bgeograph|\bby (?:region|country|product|category)|\bquarterly\b|\bpro forma\b|\breconciliation"
+    r"|\bparent company\b|\bdisaggregat", re.I
+)
+STATEMENT = re.compile(r"\bconsolidated (?:condensed )?(?:statements?|balance sheets?|results)\b", re.I)
+
+
 def table_score(item: Slice, query: str, weights: dict[str, float] | None = None) -> float:
     """0 to 4.5: how well a table's row names, title, columns and dates match the question.
 
@@ -922,6 +929,10 @@ def table_score(item: Slice, query: str, weights: dict[str, float] | None = None
     if score and (dates := _dates(query)):
         top = _dates("\n".join((item.title, *lines[:3])))
         score += len(dates & top) / len(dates) / 2
+    if BREAKDOWN.search(item.title) and not BREAKDOWN.search(query):
+        score *= 0.6  # the asked total is in the main statement, not in its parts
+    elif rows and STATEMENT.search(item.title):
+        score += 0.4
     return score
 
 
@@ -1038,6 +1049,9 @@ def order_candidates(
         if fatal or status in (401, 403, 404, 410):
             reason = min(fatal) if fatal else f"HTTP {status}"
             ranked.append((-100 + match / best, RankedHit(c.hit, 0.1, f"Page unavailable ({reason}).")))
+            continue
+        if SHARED_NAME.search(body[:600]):
+            ranked.append((-40 + match / best, RankedHit(c.hit, 0.2, "Only lists pages that share this name.")))
             continue
         if c.doc and not body.strip():
             why = "Opened, but no readable text was found."
@@ -1238,6 +1252,9 @@ def _role_reason(terms: set[str]) -> str:
 # --- a short list ---
 
 MOST = 3  # results in a reply, when no first result stands out
+
+
+SHARED_NAME = re.compile(r"\bmay (?:also )?refer to:?\s", re.I)  # a page that only tells names apart
 
 
 async def rank_candidates(found: list[Candidate], context: QueryContext) -> list[RankedHit]:

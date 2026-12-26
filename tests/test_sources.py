@@ -290,3 +290,26 @@ def test_a_busy_encyclopedia_still_gives_the_person_from_the_articles_source():
     web = Web()
     (hits,), _ = run(web, "birth year of the designer of the Fern Bridge", reply=reply)
     assert hits[0].title == "Ada B. Fernley" and web.asked == []
+
+
+def test_a_question_about_the_thing_opens_its_own_article_first():
+    web = Web()
+    (hits, person), _ = run(
+        web, "Fern Bridge original designer", "birth year of the Fern Bridge designer", reply=wiki(BRIDGE, ["Fern Bridge"])
+    )
+    assert [hit.title for hit in hits] == ["Fern Bridge", "Ada B. Fernley"]
+    assert person[0].title == "Ada B. Fernley"
+
+
+@pytest.mark.parametrize("query, name", [
+    ("What was Fernwick's FY2023 operating income?", "FERNWICK INC"),
+    ("How much gross margin did Fernwick report in FY2023?", "FERNWICK INC"),
+    ("Per Oak Harbor Corporation's FY2021 Form 10-K, what were total assets?", "OAK HARBOR CORP"),
+    ("Which team had the highest revenue in 2022?", None),
+])
+def test_company_is_found_in_a_full_question(query, name):
+    from engine.registers import _company
+
+    companies = [{"title": t, "ticker": t[:4]} for t in ("FERNWICK INC", "OAK HARBOR CORP", "TEAM INC")]
+    found = _company(query, companies)
+    assert (found or {}).get("title") == name
