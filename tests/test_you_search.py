@@ -1,0 +1,41 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from engine.search import TavilyProvider
+from engine.you_search import FallbackProvider, YouProvider
+
+
+@pytest.mark.parametrize("status", [200, 401, 429, 432, 503, None])
+def test_failover(status):
+    calls = []
+
+    def primary(request):
+        if status is None:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(status, json={"results": []})
+
+    def backup(request):
+        calls.append(request)
+        assert request.headers["X-API-Key"] == "test"
+        body = json.loads(request.content)
+        assert body["query"] == "example" and body["count"] == 2 and "to" in body["freshness"]
+        return httpx.Response(200, json={"results": {"web": [
+            {"url": "https://example.org/", "snippets": ["one", "two"], "page_age": "2020-01-02"}
+        ]}})
+
+    async def run():
+        provider = FallbackProvider(TavilyProvider("test", httpx.MockTransport(primary)),
+                                    YouProvider("test", httpx.MockTransport(backup)))
+        try:
+            hits = await provider.search("example", 2, 7)
+            if status == 200:
+                assert hits == [] and not calls
+            else:
+                assert len(calls) == 1 and hits[0].snippet == "one two" and hits[0].date == "2020-01-02"
+        finally:
+            await provider.aclose()
+
+    asyncio.run(run())
