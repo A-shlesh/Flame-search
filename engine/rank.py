@@ -568,11 +568,27 @@ ASIDE = re.compile(r"\([^)]*\)|\[[^\]]*\]|[*†‡§]")  # "Japan (JPN)*", "Inve
 NAME_WORDS = 10  # a cell with more words is a description, not a name
 
 
+EVENTS = {  # how a page says it: the word that stands for all of them
+    "founded": "founding foundation established establishment formed formation created creation",
+    "opened": "opening inaugurated inauguration open",
+    "born": "birth",
+    "died": "death",
+    "launched": "launch launching",
+    "dedicated": "dedication",
+}
+SAME = {word: main for main, words in EVENTS.items() for word in (main, *words.split())}
+
+
+def _words(text: str) -> set[str]:
+    """Words to compare, with "birth" and "born" as one."""
+    return {SAME.get(word, word) for word in _name_words(text)}
+
+
 def _names(row: str) -> list[set[str]]:
     """The words of each cell that names something."""
     found = []
     for cell in row.split(" | "):
-        words = _name_words(ASIDE.sub(" ", cell)) or _name_words(cell)
+        words = _words(ASIDE.sub(" ", cell)) or _words(cell)
         if len(words) <= NAME_WORDS and any(
             re.search(r"[^\W\d_]", word) and not _is_date_word(word) for word in words
         ):
@@ -583,6 +599,8 @@ def _names(row: str) -> list[set[str]]:
 @lru_cache(50_000)
 def _stem(word: str) -> str:
     """The start of a word, so that "orthodoxy" finds "orthodox" and "opening" finds "opened"."""
+    if word in SAME or "_" in word:  # MAX_FRAME_SIZE is a name of its own
+        return SAME.get(word, word)
     return re.sub(r"(?<=\w{4})(?:ing|ed|er|or)$", "", word)[:6]
 
 
@@ -590,10 +608,10 @@ def _stems(text: str) -> list[str]:
     return [_stem(word) for word in tokenize(text)]
 
 
-def _asked(query: str) -> set[str]:
-    """The words of a question to compare names with. A "birth year" stands in a row "Born"."""
-    words = _name_words(query)
-    return words | {"born", "birth"} if words & {"born", "birth"} else words
+def is_named(heading: str, query: str) -> bool:
+    """True if the question holds every word of a heading, apart from its number."""
+    words = _words(re.sub(r"^[\d.]+\s", "", heading))
+    return bool(words) and words <= _words(query)
 
 
 def named_rows(rows: Sequence[str], query: str) -> dict[int, set[str]]:
@@ -601,9 +619,11 @@ def named_rows(rows: Sequence[str], query: str) -> dict[int, set[str]]:
 
     "Total assets" is left out if "Total current assets" was asked for and found.
     """
-    asked = _asked(query)
+    asked = _words(query)
     found = {}
     for number, row in enumerate(rows):
+        if len({cell.strip() for cell in row.split(" | ") if cell.strip()}) < 2:
+            continue  # a title that runs across the table
         names = [name for name in _names(row) if name <= asked]
         if names:
             found[number] = max(names, key=len)
@@ -617,27 +637,50 @@ ANSWERS = [  # what a question asks for, how a text that says it looks, and what
      re.compile(rf"\bborn\b.{{0,80}}{YEARS}|\bbirth\b.{{0,40}}{YEARS}|\([^()]{{0,60}}{YEARS}\s?[-–—]", re.I | re.S), 0.4),
     (re.compile(r"\bv\.? .*\b(?:hold|holding|held)\b", re.I),
      re.compile(r"\bwe (?:\w+ )?(?:hold|conclude|reaffirm)\b", re.I), 0.6),
+    (re.compile(r"\bv\.? .*\bopinion\b", re.I),
+     re.compile(r"(?<!\bI )\b(?:cannot|must|may not|unless|entitled|no \w+ (?:can|may|shall))\b", re.I), 0.4),
     (re.compile(r"\b(?:prices?|pricing|costs?|fees?|charges?|paid|plans?)\b", re.I),
      re.compile(r"[$€£¥]\s?\d"), 0.3),
 ]
-DATED = re.compile(r"(\w+) (?:year|date)\b|\b(?:year|date) (\w+)", re.I)  # "opening year"
+NEAR = {  # an event and a year close to each other
+    main: re.compile(rf"\b(?:{main}|{words.replace(' ', '|')})\b.{{0,60}}{YEARS}|{YEARS}.{{0,40}}\b{main}\b", re.I | re.S)
+    for main, words in EVENTS.items()
+}
 
 
 def answer_score(text: str, query: str) -> float:
     """More than 0 if a text gives the kind of thing asked for: a birth date, a ruling, a price."""
     score = max((worth for asks, gives, worth in ANSWERS if asks.search(query) and gives.search(text)), default=0)
-    for words in DATED.findall(query):
-        for word in filter(None, words):
-            if word.lower() not in STOPWORDS and re.search(
-                rf"\b{re.escape(_stem(word.lower()))}\w*\W.{{0,60}}{YEARS}", text, re.I | re.S
-            ):
-                score = max(score, 0.4)
+    if re.search(r"\b(?:year|date|when)\b", query, re.I):
+        asked = _words(query)
+        if any(event in asked and near.search(text) for event, near in NEAR.items()):
+            score = max(score, 0.4)
     return score
+
+
+FIGURES = re.compile(r"\b(?:pric(?:es?|ing)|costs?|fees?|plans?|billing|limits?|quotas?)\b", re.I)
+PRICE = re.compile(r"[$€£¥]\s?\d")
+MAIN_TABLE = 2.0  # for a table whose heading names nothing but the subject
+
+
+def figures_score(item: Slice, query: str, page_title: str) -> float:
+    """0 to MAIN_TABLE: whether a table gives the prices or limits a question or its page is about."""
+    if not FIGURES.search(f"{query} {page_title}"):
+        return 0.0
+    rows = [line for line in item.text.split("\n") if " | " in line][1:]
+    if not rows or item.kind == "section" and len(rows) < 3:
+        return 0.0
+    wanted = PRICE if re.search(r"\bpric|\bbilling|\bcosts?\b", page_title, re.I) else re.compile(r"\d")
+    if 2 * sum(bool(wanted.search(row)) for row in rows) < len(rows):
+        return 0.0
+    known = _name_words(f"{query} {page_title}")
+    heading = _name_words(item.path[-1] if item.path else item.title)
+    return MAIN_TABLE if heading <= known else 0.8
 
 
 def line_scores(lines: Sequence[str], query: str) -> list[float]:
     """How much of the question each line shares. Words few lines have count more."""
-    asked = {_stem(word) for word in _name_words(query)}
+    asked = set(map(_stem, _name_words(query)))
     words = [set(_stems(line)) for line in lines]
     counts = Counter(word for line in words for word in line & asked)
     weights = {word: math.log(1 + len(lines) / count) for word, count in counts.items()}
@@ -650,7 +693,7 @@ def line_scores(lines: Sequence[str], query: str) -> list[float]:
 
 def named_columns(header: str, query: str) -> set[str]:
     """The words of all column names that stand in the question in full."""
-    asked = _asked(query)
+    asked = _words(query)
     return set().union(*(name for name in _names(header) if name <= asked))
 
 
@@ -662,7 +705,7 @@ def _dates(text: str) -> set[str]:
 
 def _word_weights(texts: Sequence[set[str]], query: str) -> dict[str, float]:
     """The words of the question without dates. Words few texts have count more."""
-    asked = _asked(query)
+    asked = _words(query)
     asked = {word for word in asked if not _is_date_word(word)} or asked
     counts = {word: sum(word in text or word[:-1] + "ie" in text for text in texts) for word in asked}
     return {word: math.log(1 + len(texts) / count) if count else 1.0 for word, count in counts.items()}
@@ -679,7 +722,7 @@ def table_score(item: Slice, query: str, weights: dict[str, float] | None = None
     whole = sum(weights.values()) or 1
 
     def match(name: str) -> float:
-        named = _name_words(ASIDE.sub(" ", name))
+        named = _words(ASIDE.sub(" ", name))
         shared = named & weights.keys()
         return len(shared) / len(named) * sum(weights[word] for word in shared) / whole if named else 0
 
@@ -707,7 +750,7 @@ def slice_scores(slices: Sequence[Slice], query: str, full_query: str = "") -> l
     scores = bm25(" ".join(_stems(query)), [" ".join(map(_stem, found)) for found in words])
     best = max(scores, default=0)
     full_query = full_query or query
-    weights = _word_weights([set(found) for found in words], full_query)
+    weights = _word_weights([{SAME.get(word, word) for word in found} for found in words], full_query)
     return [
         score / best + table_score(item, full_query, weights) if best else 0.0
         for score, item in zip(scores, slices)

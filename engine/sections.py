@@ -18,7 +18,7 @@ from dataclasses import replace
 
 from .extract import DATE, NOTICE, SLICE_CHARS, YEAR, count_tokens, parse_date
 from .models import Document, Slice
-from .rank import line_scores, named_columns, named_rows
+from .rank import PRICE, figures_score, is_named, line_scores, named_columns, named_rows
 from .rerank import Scored, pieces
 
 SHORT_PAGE = 600  # tokens
@@ -148,6 +148,7 @@ def whole_tables(slices: Sequence[Slice]) -> list[Slice]:
 SMALL_TABLE, FEW_LINES = 400, 6  # characters and lines; a table up to one of these stays whole
 SMALL_SECTION = 700
 LONG_PAGE = 2000  # tokens; sections of a shorter page stay whole
+FIGURES_TABLE = 1600  # characters; the table of prices or limits stays whole up to this size
 MOST_ROWS = 10
 FEW_ROWS = 5  # shown when no row is named in the question
 
@@ -160,7 +161,7 @@ def focus(item: Slice, query: str, page_tokens: int, part: str = "") -> Slice:
     lines = item.text.split("\n")
     if item.kind == "table" and len(item.text) > SMALL_TABLE and len(lines) > FEW_LINES:
         chosen = _rows(lines, query)
-    elif len(item.path) > 1 and named_rows([re.sub(r"^[\d.]+\s", "", _heading(item))], query):
+    elif len(item.path) > 1 and is_named(_heading(item), query):
         return item  # the question names this section
     elif item.kind == "section" and len(item.text) > SMALL_SECTION and page_tokens > LONG_PAGE:
         chosen = _paragraphs(lines, query, part)
@@ -171,6 +172,9 @@ def focus(item: Slice, query: str, page_tokens: int, part: str = "") -> Slice:
 
 def find(doc: Document, slice_id: str) -> Slice | None:
     """The slice /inspect listed under this ID. `doc` is the page before tidy()."""
+    if "+" in slice_id:
+        items = [find(doc, part) for part in slice_id.split("+", 1)]
+        return _together(items) if all(items) else None
     base, cut, places = slice_id.partition("~")
     # The joined sections come first, then the finer ones that page watch reports.
     slices = (*tidy(doc).slices, *doc.slices)
@@ -344,14 +348,63 @@ def _release_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
     return cut
 
 
+# --- definitions ---
+
+NAME = re.compile(r"\b\w+_\w+\b")  # a setting or parameter, such as MAX_FRAME_SIZE
+TERM = re.compile(r"[\w.-]+\s*(?:\([^)]*\))?\s*:?\s*¶?")  # a line with only a name, before its text
+LONGEST = 1500  # characters
+
+
+def _definition(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """All that is said under the name of a setting, also if it runs on into the next slice."""
+    names = {name.lower() for name in NAME.findall(query)}
+    for item in slices if names else ():
+        lines = item.text.split("\n")
+        start = next((n for n, line in enumerate(lines[:-1]) if _term(line) in names), None)
+        if start is None:
+            continue
+        end = _next_term(lines, start + 1)
+        found = [_part(item, lines, range(start, end))]
+        if end == len(lines) and (following := _following(item, slices)):
+            more = following.text.split("\n")
+            if rest := _next_term(more, 0):
+                found.append(_part(following, more, range(rest)))
+        if sum(len(part.text) for part in found) <= LONGEST:
+            return [_together(found)]
+    return []
+
+
+def _term(line: str) -> str:
+    """The name a line consists of, or ""."""
+    name = NAME.search(line) if TERM.fullmatch(line) else None
+    return name.group().lower() if name else ""
+
+
+def _next_term(lines: list[str], start: int) -> int:
+    return next((n for n in range(start, len(lines)) if _term(lines[n])), len(lines))
+
+
+def _following(item: Slice, slices: Sequence[Slice]) -> Slice | None:
+    """The next part of a section that was split: "s-1f2e3d4c5b-2" after "s-1f2e3d4c5b"."""
+    kind, digest, *number = item.slice_id.split("-")
+    if number and not number[0].isdigit():
+        return None
+    wanted = f"{kind}-{digest}-{int(number[0]) + 1 if number else 2}"
+    return next((other for other in slices if other.slice_id == wanted), None)
+
+
 # --- the outline ---
 
 FEW, SOME = 4, 6  # slices listed for a long page, and for a short one
 CLOSE = 0.6  # a slice of a long page is listed if it scores this much of the best
+NEARBY = 12  # how many slices are searched for a text that belongs to a price table
+BASE_PRICE = re.compile(
+    r"\b(?:minimum|base|flat|starts? at|per (?:month|user|seat|year)|monthly)\b.{0,60}[$€£¥]\s?\d"
+    r"|[$€£¥]\s?\d.{0,40}\b(?:per|a|/) ?(?:month|user|seat|year)\b", re.I)
 TITLE_CHARS = 60
 
 
-def outline(ranked: Sequence[Scored], query: str) -> list[Slice]:
+def outline(ranked: Sequence[Scored], query: str, page_title: str = "") -> list[Slice]:
     """The few best slices, each only with its lines that matter."""
     slices = [found.item for found in ranked]
     tokens = sum(count_tokens(item.text) for item in slices)
@@ -359,13 +412,37 @@ def outline(ranked: Sequence[Scored], query: str) -> list[Slice]:
         listed = ranked[:SOME]
     else:
         listed = [found for found in ranked[:FEW] if found.score >= CLOSE * ranked[0].score]
-    first = _release_slices(slices, query)
-    taken = {item.slice_id.partition("~")[0] for item in first}
-    return first + [
-        focus(found.item, query, tokens, found.part)
-        for found in listed
-        if found.item.slice_id not in taken
-    ]
+    first = _release_slices(slices, query) or _definition(slices, query)
+    taken = {part.partition("~")[0] for item in first for part in item.slice_id.split("+")}
+    for found in listed:
+        if found.item.slice_id in taken:
+            continue
+        if len(found.item.text) <= FIGURES_TABLE and figures_score(found.item, query, page_title):
+            first.append(found.item)
+        else:
+            first.append(focus(found.item, query, tokens, found.part))
+    if first and PRICE.search(first[0].text) and figures_score(first[0], query, page_title):
+        first[0] = _with_base_price(first[0], ranked, query, tokens)
+    return first
+
+
+def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:
+    """A price table together with the short text that names the price of the plan itself."""
+    if re.match(r"t-p\d", table.slice_id):
+        return table  # /open reads a PDF only up to the page of the first ID
+    for found in ranked[:NEARBY]:
+        if found.item.kind == "section" and BASE_PRICE.search(found.part):
+            text = focus(found.item, query, max(tokens, LONG_PAGE + 1), found.part)
+            if BASE_PRICE.search(text.text) and len(text.text) <= SMALL_SECTION:
+                return _together([text, table])
+    return table
+
+
+def _together(items: list[Slice]) -> Slice:
+    """Two slices opened as one. The ID names both."""
+    last = items[-1]
+    text = "\n".join(item.text for item in items)
+    return replace(last, slice_id="+".join(item.slice_id for item in items), text=text)
 
 
 PAGES = re.compile(r"pages? \d.*")  # the last step of a path in a PDF
