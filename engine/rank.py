@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .search import role_topics
 from .models import Candidate, Hit, QueryContext, Slice
@@ -171,7 +171,7 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
         if c.problem == "timeout":
             why += " Slow to open. Ranked using the search result."
         if terms:
-            excerpt = _why(c.hit, " ".join(sorted(terms))) if c.hit.snippet else c.hit.title
+            excerpt = _why(Hit(c.hit.url, c.hit.title, c.hit.snippet + "\n" + body), " ".join(sorted(terms)))
             if terms & {"pricing", "billing", "fee", "cost"}:
                 why += " Helps compare prices and billing terms."
             elif terms & {"api", "limit", "implementation", "integration"}:
@@ -190,6 +190,8 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     host = (urlsplit(hit.url).hostname or "").lower()
     labels = host.split(".")
     brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
+    if set(labels[:-2]) & {"community", "forum", "forums", "discuss"}:
+        return 0.55, "Community discussion hosted on the publisher’s domain."
     if host.endswith((".gov", ".gov.uk")) or brand in (set(tokenize(query)) - STOPWORDS):
         return 0.95, "Published by a government or the organization named in the search."
     measured = re.search(r"\bwe (measured|tested|ran|observed)\b", body, re.I)
@@ -207,19 +209,29 @@ def _priority(hit: Hit, context: QueryContext, trust: float) -> float:
     words = set(tokenize(query)) - STOPWORDS
     title_words = set(tokenize(title))
     score = 4.0 if trust == 0.95 and words.intersection(title_words | set(tokenize(hit.snippet))) else 0
-    if re.search(r"annual report|10[- ]?k|\bv[.]?\s", query):
-        names = words - {"annual", "report", "10", "k", "v", "case", "opinion", "for"}
-        score += 4 * len(names & title_words) / max(1, len(names))
-        years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
-        filing_url = re.search(r"(?:archive|filing|annual.report)", hit.url, re.I)
-        if filing_url and years and any(re.search(year + r"(?:1231|0930|0630|0331)", hit.url) for year in years):
-            score += 5
-            if re.search(r"10[- ]?k", query) and re.search(
-                r"10[- ]?k|annual report pursuant to section", title + " " + hit.snippet, re.I
-            ):
-                score += 3
-        if years and years <= title_words:
-            score += 2
+    filing = re.search(r"annual report|form 10[- ]?k|10[- ]?k", query)
+    case = re.search(r"\b(?:v\.?|vs\.?|versus)\s", query)
+    if not (filing or case):
+        return score
+
+    # A date or document type alone cannot identify the requested issuer or parties.
+    years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
+    labels = {"annual", "report", "form", "10", "k", "10k", "v", "vs", "versu",
+              "case", "opinion", "decision", "filing", "fiscal", "year", "find"}
+    names = words - labels - years
+    metadata = unquote(" ".join((title, hit.snippet, hit.url))).lower()
+    evidence = set(tokenize(metadata))
+    if names:
+        score += 3 * len(names & title_words) / len(names)
+    if not names or not names <= evidence:
+        return score
+
+    score += 5
+    if years:
+        dated = set(re.findall(r"(?<!\d)((?:19|20)\d{2})(?:[-/]?\d{2}[-/]?\d{2})?(?!\d)", metadata))
+        score += 4 if years <= dated else -2
+    if filing and re.search(r"10[- ]?k", query) and re.search(r"10[- ]?k", metadata):
+        score += 1
     return score
 
 

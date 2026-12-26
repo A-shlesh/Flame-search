@@ -224,3 +224,24 @@ def test_tracking_variants_share_one_vote_but_page_parameters_stay():
                 ("&refer=friend", "&ref=other", "&utm_source=mail", "")] + [Hit("https://pine.test/?p=2", "Next")]
     hits = asyncio.run(search_for_role(lookup, "guide", None))
     assert len(hits) == 2 and hits[-1].url.endswith("p=2")
+
+
+def test_filing_date_alone_cannot_outweigh_matching_issuer():
+    query = QueryContext("Juniper 2021 annual report")
+    wrong = Hit("https://records.gov/filings/20211231", "Maple annual report")
+    right = Hit("https://records.gov/a", "Juniper annual report", "Fiscal year ended 2021-07-17.")
+    assert rank_hits([wrong, right], query)[0].hit == right
+
+
+def test_case_with_versus_requires_both_parties():
+    query = QueryContext("Wren versus Finch opinion")
+    wrong = Hit("https://court.gov/a", "Wren versus Heron opinion")
+    right = Hit("https://court.gov/b", "Wren v. Finch")
+    assert rank_hits([wrong, right], query)[0].hit == right
+
+
+def test_publisher_page_beats_community_discussion_on_its_domain():
+    ctx = QueryContext("Sorrel compute pricing", "finance")
+    forum = Hit("https://forum.sorrel.test/a", "Sorrel compute pricing billing fees")
+    official = Hit("https://www.sorrel.test/pricing", "Sorrel pricing")
+    assert rank_hits([forum, official], ctx)[0].hit == official
