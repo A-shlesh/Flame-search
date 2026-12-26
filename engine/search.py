@@ -125,6 +125,15 @@ def _first(item: dict, *names: str) -> str:
     return next((v for n in names if isinstance(v := item.get(n), str) and v.strip()), "")
 
 
+def _result_date(item: dict) -> str | None:
+    fields = ("dateModified", "updated_at", "updated", "published_date", "datePublished", "date", "published")
+    for field in fields:
+        stamp = parse_date(_first(item, field))
+        if stamp and stamp <= date.today().isoformat():
+            return stamp
+    return None
+
+
 def _hits_from_json(data, base_url: str) -> list[Hit]:
     if isinstance(data, dict):
         lists = (data.get(k) for k in ("results", "items", "hits", "data", "pages", "documents"))
@@ -138,8 +147,7 @@ def _hits_from_json(data, base_url: str) -> list[Hit]:
                 url=_first(item, "url", "link", "href", "path"),
                 title=_first(item, "title", "name", "heading"),
                 snippet=_first(item, "content", "snippet", "description", "summary", "excerpt"),
-                date=parse_date(_first(item, "dateModified", "updated_at", "updated"))
-                or parse_date(_first(item, "published_date", "datePublished", "date", "published")),
+                date=_result_date(item),
             )
         )
     return _clean(hits, base_url)

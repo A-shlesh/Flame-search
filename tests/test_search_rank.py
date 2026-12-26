@@ -401,3 +401,31 @@ def test_manual_footer_version_does_not_replace_the_release_in_the_title():
             for i, label in enumerate(["index", "Lark 4.1", "Lark 4.2", "Lark 4.2"])]
     urls = ordered_urls("latest and previous Lark editions", hits)
     assert urls[:2] == [hits[2].url, hits[1].url]
+
+
+@pytest.mark.parametrize("bad", ["not available", "2023-02-29", "03/04/2025"])
+def test_broken_metadata_does_not_hide_valid_fallback(bad):
+    from engine.search import _hits_from_json
+
+    data = [{"url": "/item", "dateModified": bad, "updated": "2025-06-03",
+             "datePublished": "2020-01-01"}]
+    assert _hits_from_json(data, "https://paper.test/")[0].date == "2025-06-03"
+
+
+@pytest.mark.parametrize("path", ["2024-02/29", "2024/02-29", "2023/02/29", "2024/02"])
+def test_incomplete_or_inconsistent_paths_are_undated(path):
+    hit = Hit(f"https://paper.test/{path}/entry", "Paper bulletin")
+    result, = opened("latest Paper bulletin", [(hit, "<p>Read the bulletin.</p>")])
+    assert result.hit.date is None and "No date" in result.why
+
+
+def test_future_publication_cannot_pass_an_age_limit():
+    from datetime import date, timedelta
+
+    today = date.today()
+    hits = [Hit(f"https://paper.test/{i}", "Paper bulletin", date=(today + timedelta(days=i)).isoformat())
+            for i in [90, 0]]
+    pages = [(hit, "<p>Read the bulletin.</p>") for hit in hits]
+    current, future = opened("latest Paper bulletin", pages, days=3)
+    assert current.hit == hits[1]
+    assert future.hit.date is None and "unverified" in future.why

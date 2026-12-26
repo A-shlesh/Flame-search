@@ -61,12 +61,16 @@ OLD = re.compile(r"\b(?:archived?|superseded|obsolete|outdated|replaced|old vers
 
 
 def _dated(hit: Hit, page_date: str | None = None, body: str = "") -> Hit:
-    stamp = parse_date(hit.date) or parse_date(page_date) or visible_date(body) or visible_date(hit.snippet)
-    if not stamp:
+    today = date.today().isoformat()
+    for stamp in (parse_date(hit.date), parse_date(page_date), visible_date(body), visible_date(hit.snippet)):
+        if stamp and stamp <= today:
+            break
+    else:
         path = unquote(urlsplit(hit.url).path)
-        match = re.search(r"(?<!\d)(\d{4}[-/]\d{2}[-/]\d{2})(?!\d)", path)
-        if match:
-            stamp = parse_date(match[1].replace("/", "-"))
+        match = re.search(r"(?<!\d)\d{4}([-/])\d{2}\1\d{2}(?!\d)", path)
+        stamp = parse_date(match[0].replace("/", "-")) if match else None
+        if stamp and stamp > today:
+            stamp = None
     return replace(hit, date=stamp) if stamp != hit.date else hit
 
 
