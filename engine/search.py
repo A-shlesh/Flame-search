@@ -21,7 +21,7 @@ import httpx
 from selectolax.lexbor import LexborHTMLParser
 
 from .config import Settings
-from .extract import parse_date
+from .extract import parse_date, visible_date
 from .fetch import Fetcher, check_url
 from .models import Account, EngineError, FetchedPage, Hit
 
@@ -125,6 +125,15 @@ def _first(item: dict, *names: str) -> str:
     return next((v for n in names if isinstance(v := item.get(n), str) and v.strip()), "")
 
 
+def _result_date(item: dict) -> str | None:
+    fields = ("dateModified", "updated_at", "updated", "published_date", "datePublished", "date", "published")
+    for field in fields:
+        stamp = parse_date(_first(item, field))
+        if stamp and stamp <= date.today().isoformat():
+            return stamp
+    return None
+
+
 def _hits_from_json(data, base_url: str) -> list[Hit]:
     if isinstance(data, dict):
         lists = (data.get(k) for k in ("results", "items", "hits", "data", "pages", "documents"))
@@ -138,7 +147,7 @@ def _hits_from_json(data, base_url: str) -> list[Hit]:
                 url=_first(item, "url", "link", "href", "path"),
                 title=_first(item, "title", "name", "heading"),
                 snippet=_first(item, "content", "snippet", "description", "summary", "excerpt"),
-                date=parse_date(_first(item, "published_date", "date", "updated", "published")),
+                date=_result_date(item),
             )
         )
     return _clean(hits, base_url)
@@ -161,13 +170,13 @@ def _hits_from_html(page: FetchedPage) -> list[Hit]:
                 break
             box = box.parent
         snippet = " ".join(box.text(separator=" ").split())[:1000] if box else ""
-        dated = re.search(r"\d{4}-\d{2}-\d{2}", snippet)
+        stamp = box.css_first("time[datetime]") if box else None
         hits.append(
             Hit(
                 link.attributes.get("href") or "",
                 title,
                 snippet,
-                parse_date(dated.group()) if dated else None,
+                visible_date(snippet) or (parse_date(stamp.attributes["datetime"]) if stamp else None),
             )
         )
     here = page.url.split("?")[0]
