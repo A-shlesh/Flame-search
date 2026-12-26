@@ -7,7 +7,8 @@ import pytest
 
 from engine.models import EngineError, Hit
 from engine.sources import (
-    Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, known_pages, named_by_results, names,
+    Encyclopedia, Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, known_pages,
+    list_query, named_by_results, names,
 )
 
 
@@ -79,6 +80,11 @@ def test_release_from_result_titles_respects_the_day():
     assert find_release(query, Product("Fern", "fern.test", ()), hits[:2]).version == "3.49"
 
 
+def test_unknown_products_get_a_search_for_the_list_of_releases():
+    assert list_query("newest Fern release as of March 1, 2025") == "Fern official release notes list of all releases"
+    assert list_query("Fern opening hours") is None
+
+
 # --- everything together ---
 
 
@@ -100,6 +106,8 @@ def run(web, *queries, reply=lambda request: httpx.Response(404)):
     seen = []
 
     def handler(request):
+        if request.url.host in ("www.sec.gov", "api.nobelprize.org"):
+            return httpx.Response(404)  # lists the registers read ahead of time
         seen.append(request)
         return reply(request)
 
@@ -113,27 +121,70 @@ def run(web, *queries, reply=lambda request: httpx.Response(404)):
     return asyncio.run(main()), seen
 
 
-def test_articles_join_the_web_results_and_only_the_query_is_sent():
+def wiki(intros, search=()):
+    """A small encyclopedia: titles with their first paragraph."""
     def reply(request):
+        if request.url.host != "en.wikipedia.org":
+            return httpx.Response(404)
+        if request.method == "HEAD":
+            title = request.url.path.rsplit("/", 1)[1].replace("_", " ")
+            return httpx.Response(200 if title in intros else 404)
+        asked = request.url.params.get("titles", "").split("|")
+        pages = {str(i): {"title": t, "pageid": i, "extract": intros[t]} for i, t in enumerate(asked) if t in intros}
         return httpx.Response(200, json={"query": {
-            "search": [{"title": "Fern Bridge", "snippet": "A <b>bridge</b>"}], "pages": {"-1": {"title": "x"}}}})
+            "pages": pages or {"-1": {"title": "x"}}, "search": [{"title": t, "snippet": intros[t]} for t in search]}})
 
+    return reply
+
+
+BRIDGE = {
+    "Fern Bridge": "The Fern Bridge is a bridge. It was designed by Ada B. Fernley. The chief engineer was Tom Reed.",
+    "Ada B. Fernley": "Ada B. Fernley (3 May 1802 – 9 June 1880) was an engineer.",
+    "Tom Reed": "Tom Reed (1840 – 1901) was an engineer.",
+}
+
+
+def test_a_named_thing_leads_to_its_article_without_a_paid_search():
     web = Web(Hit("https://a.test/", "A"))
-    (first, again), seen = run(web, "Fern Bridge history", "Fern Bridge history", reply=reply)
-    assert [hit.url for hit in first] == ["https://en.wikipedia.org/wiki/Fern_Bridge", "https://a.test/"]
-    assert first[0].snippet == "A bridge" and again == first
-    assert len(seen) == 1 and "@" not in seen[0].headers["User-Agent"]
-    assert seen[0].url.params["srsearch"] == "Fern OR Bridge OR history"
+    (hits,), _ = run(web, "Fern Bridge history", reply=wiki(BRIDGE))
+    assert [hit.url for hit in hits] == ["https://en.wikipedia.org/wiki/Fern_Bridge"] and web.asked == []
 
 
-def test_a_busy_encyclopedia_is_left_alone_and_the_named_article_is_still_offered():
+def test_a_description_leads_to_the_person_and_only_the_query_is_sent():
+    web = Web()
+    questions = ("birth year of the designer of the Fern Bridge",) * 2
+    (hits, again), seen = run(web, *questions, reply=wiki(BRIDGE, ["Fern Bridge"]))
+    assert hits[0].title == "Ada B. Fernley" and again == hits and web.asked == []
+    assert len(seen) == 2 and all("@" not in request.headers["User-Agent"] for request in seen)
+
+
+def test_the_most_of_its_kind_must_say_so_itself():
+    rivers = {
+        "Red River": "The Red River is the second-longest river in Fernland, after the Blue River.",
+        "Blue River": "The Blue River is the longest river in Fernland.",
+    }
+    web = Web()
+    (hits,), _ = run(web, "longest river in Fernland", reply=wiki(rivers, ["Red River"]))
+    assert hits[0].title == "Blue River" and web.asked == []
+    run(web, "longest river in Oakland", reply=wiki(rivers, ["Red River"]))
+    assert len(web.asked) == 1
+
+
+def test_a_busy_encyclopedia_is_left_alone_and_the_web_search_steps_in():
     def reply(request):
         return httpx.Response(429, headers={"Retry-After": "20"})
 
-    (first, second), seen = run(Web(), "Fern Bridge history", "Oak Bridge history", reply=reply)
-    assert len(seen) == 1
-    assert [hit.url for hit in (*first, *second)] == [
-        "https://en.wikipedia.org/wiki/Fern_Bridge", "https://en.wikipedia.org/wiki/Oak_Bridge"]
+    web = Web(Hit("https://a.test/", "A"))
+    (first, second), seen = run(web, "designer of the Fern Bridge", "designer of the Oak Bridge", reply=reply)
+    searches = [request for request in seen if request.url.path == "/w/api.php"]
+    assert len(searches) == 1 and len(web.asked) == 2
+    assert [hit.url for hit in first] == ["https://en.wikipedia.org/wiki/Fern_Bridge", "https://a.test/"]
+
+
+def test_raw_data_addresses_are_never_candidates():
+    web = Web(Hit("https://wiki.test/api/rest_v1/page/Fern", "Fern"), Hit("https://a.test/", "Fern"))
+    (hits,), _ = run(web, "Fern database connection pool")
+    assert [hit.url for hit in hits] == ["https://a.test/"]
 
 
 def test_other_questions_ask_the_web_only():
@@ -143,8 +194,9 @@ def test_other_questions_ask_the_web_only():
 
 def test_a_failed_web_search_still_gives_the_known_page():
     down = EngineError("internal", "down")
-    (hits,), _ = run(Web(error=down), "RFC 7231 safe methods")
-    assert [hit.title for hit in hits] == ["RFC 7231"]
+    web = Web(error=down)
+    (hits,), _ = run(web, "RFC 7231 safe methods", reply=lambda request: httpx.Response(200))
+    assert [hit.title for hit in hits] == ["RFC 7231"] and web.asked == []
     with pytest.raises(EngineError):
         run(Web(error=down), "Fern database connection pool")
 
@@ -169,7 +221,7 @@ def test_newest_question_searches_the_projects_own_site_for_that_very_release():
     web = Web()
     questions = ("Fern latest LTS series as of May 1, 2025", "Fern previous to latest LTS series as of May 1, 2025")
     pages, _ = run(web, *questions, reply=reply)
-    assert web.asked[1::2] == [
+    assert web.asked == [
         ("Fern 5.2 released April 2025 announcement", "fern.test"),
         ("Fern 4.2 released April 2023 announcement", "fern.test"),
     ]

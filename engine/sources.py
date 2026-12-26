@@ -1,7 +1,7 @@
-"""Candidate pages that need no web search: known addresses, an encyclopedia, release dates.
+"""Candidate pages that need no web search: known addresses, registers, an encyclopedia, release dates.
 
     hits = known_pages("RFC 9111 heuristic freshness")      # the standard's own page
-    provider = WithSources(web_provider)                    # web search plus all of the above
+    provider = WithSources(web_provider)                    # these first, a paid search only if needed
     release = asked_release("newest Fern as of May 1, 2025")  # after the search looked it up
 
 Only the query's words are sent out. The engine still opens and checks every page it returns.
@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import re
 import time
 from collections import Counter, OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
@@ -23,10 +25,11 @@ import httpx
 
 from .extract import parse_date
 from .models import EngineError, Hit
+from .registers import BROWSER, Registers
 
 AGENT = {"User-Agent": "AgentSearch/0.1 (search engine)"}
-EXTRA_S = 2.5  # how long the web search's results may wait for the rest
-FEW = 5  # web results kept next to a page known by its address
+HEDGE_S = 1.5  # how long a free source has before the paid search starts as well
+EXTRA_S = 3.6  # how long a paid search's results may wait for a free source
 TOTAL_S = 3.7  # for everything; the caller gives up on a search after 4 seconds
 
 
@@ -46,7 +49,13 @@ REPORTERS = {  # as written in a citation, without spaces -> its folder in the o
 }
 CITATION = re.compile(r"\b(\d{1,3}) (U\. ?S\.|F\. ?Supp\.(?: ?[23]d)?|F\. ?[23]d|F\.) ?(\d{1,4})\b")
 CASE_NAME = re.compile(r"((?:[A-Z][\w.'’&-]*,? (?:(?:of|the|and|for|ex rel\.|rel\.) )*)+v\. (?:[A-Z][\w.'’&-]*,?(?: (?:of|the|and|for))* ?)+)")
+GAMES = re.compile(r"\b(\d{4})\b(?: [A-Z][\w.]*)* (Summer|Winter) (?:Olympics|Olympic Games)\b")
+EVENT = re.compile(r"\b(\d{4} (?:[A-Z][\w'’]*\.? )+(?:World Cup|census))\b")
 CODE = re.compile(r"\b(\d{1,2}) (U\. ?S\. ?C\.|C\. ?F\. ?R\.|CFR|USC)(?: ?§+| section)? ?(\d+[a-z]?(?:\.\d+)?)", re.I)
+
+
+def article_url(title: str) -> str:
+    return "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="()',:_-")
 
 
 @lru_cache(500)
@@ -73,6 +82,11 @@ def known_pages(query: str) -> tuple[Hit, ...]:
                 Hit(f"https://aclanthology.org/{year}.{volume}.0.pdf", f"{venue} {year} proceedings front matter")
                 for year in years
             )
+    if (games := GAMES.search(query)) and re.search(r"\bmedals?\b", query, re.I):
+        title = f"{games[1]} {games[2].title()} Olympics medal table"
+        found.append(Hit(article_url(title), title))
+    elif event := EVENT.search(query):
+        found.append(Hit(article_url(event[1]), event[1]))
     named = CASE_NAME.search(query)
     for volume, reporter, page in CITATION.findall(query):
         folder = REPORTERS[reporter.replace(" ", "")]
@@ -118,59 +132,199 @@ def names(query: str) -> list[str]:
     return sorted(found, key=len, reverse=True)
 
 
-def article_url(title: str) -> str:
-    return "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="()',:_-")
+RELATIONS = [  # what a question asks about a thing, and how the article on it says so
+    (r"\bnamesake\b|\bnamed? (?:for|after)\b|\bgave (?:his|her) name", r"\bnamed\b|\beponym|\bhonou?r"),
+    (r"\barchitect|\bdesign", r"\barchitects?\b|\bdesign"),
+    (r"\bengineer", r"\bengineer|\bdesign"),
+    (r"\bfounder|\bfounded by\b", r"\bfound(?:ed|er)|\bestablished"),
+    (r"\binvent", r"\binvent"), (r"\bdiscover", r"\bdiscover"),
+    (r"\bexplorer\b", r"\bexplor|\bnamed\b"),
+]
+SUPERLATIVE = re.compile(r"\b(?:longest|tallest|largest|highest|deepest|oldest)\b", re.I)
+TRADES = re.compile(r"\b(?:architect|engineer|explorer|astronomer|physicist|politician|author|artist|inventor)\b", re.I)
+LIFE = re.compile(r"\(?\bborn\b[^.;]{0,60}\d{4}|\([^()]{0,120}\d{4}\s?[–-]\s?[^()]{0,40}\d{4}\)", re.I)
+BIRTH = re.compile(r"\bbirth|\bborn\b", re.I)
 
 
 class Encyclopedia:
     URL = "https://en.wikipedia.org/w/api.php"
+    SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
     LIMIT = 4
+    STEPS = 3  # from a thing, to the person it is named after, to that person's article
 
     def __init__(self, client: httpx.AsyncClient):
         self._client = client
         self._rest_until = 0.0
-        self._known: OrderedDict[str, list[Hit]] = OrderedDict()
+        self._known: OrderedDict[str, tuple[list[Hit], bool]] = OrderedDict()
 
-    async def search(self, query: str) -> list[Hit]:
-        """The best articles, and those titled with a name in the query. Never raises."""
+    async def search(self, query: str) -> tuple[list[Hit], bool]:
+        """The best articles, and whether the first one is surely about the asked subject. Never raises."""
         if query in self._known:
             return self._known[query]
-        titles = [name for name in names(query) if " " in name][:2]
-        if time.monotonic() < self._rest_until:
-            return self.pages(titles)
+        titles = _titles(query)
         words = [w for w in re.findall(r"[\w'’-]+", query) if w.lower() not in STOP][:30]
-        asked = {
-            "action": "query", "format": "json", "list": "search", "srlimit": self.LIMIT,
-            "srsearch": " OR ".join(words),
-        }
+        reply = await self._ask(
+            {"list": "search", "srlimit": self.LIMIT, "srsearch": " OR ".join(words)}, titles
+        )
+        if reply is None:
+            return self.pages(titles), False
+        busy = time.monotonic() < self._rest_until
+        intros, notes = reply
+        lead = await self._follow(query, dict(intros), notes)
+        sure = bool(lead)
+        if not lead and not BIRTH.search(query):
+            lead = next(iter(intros), "")  # the thing itself, if nothing further is asked
+            sure = bool(lead) and _word_set(lead) <= _word_set(query) and not _describes(query)
+        hits = self.pages([*filter(None, [lead]), *intros, *notes], notes)
+        if busy and not sure:
+            return hits, sure  # worth asking again later
+        self._known[query] = hits, sure
+        if len(self._known) > 500:
+            self._known.popitem(last=False)
+        return hits, sure
+
+    async def _follow(self, query: str, intros: dict[str, str], notes: dict[str, str]) -> str:
+        """The article a description leads to: "architect of X" by way of the article on X, or ""."""
+        relations = [says for asks, says in RELATIONS if re.search(asks, query, re.I)]
+        most = SUPERLATIVE.search(query)
+        if not (relations or most):
+            return ""
+        person = bool(BIRTH.search(query))
+        trade = TRADES.search(query)
+        texts = [*intros.values(), *notes.values()] if most or not intros else [*intros.values()]
+        seen = {*intros}
+        thing = ""
+        for step in range(self.STEPS):
+            found = _related(query, texts, [rf"\b{most[0]}\b"] if most else relations)
+            fresh = [name for name in found if name not in seen][:3]
+            if not fresh:
+                if person and thing:
+                    return await self._namesake(thing, trade[0] if trade else "")
+                if step == 0 and notes and not intros:
+                    fresh = list(notes)[:3]
+                else:
+                    break
+            seen.update(fresh)
+            asked = [title for name in fresh for title in (name, f"{name} ({trade[0].lower()})" if trade else name)]
+            reply = await self._ask({}, asked[:6])
+            if reply is None:
+                return ""
+            pages = {title: text for title, text in reply[0].items() if not re.search(r"\bmay (?:also )?refer to\b", text)}
+            people = [title for title in pages if LIFE.search(pages[title][:600])]
+            if most:  # "the longest river in X": the article itself must say so
+                pages = {title: text for title, text in pages.items() if _is_most(text, most[0], query)}
+                if pages and not person:
+                    return next(iter(pages))
+                if not relations:
+                    return ""
+                thing = next(iter(pages), "")
+            elif people:
+                return people[0]
+            elif not person and found and pages:
+                return next(iter(pages))
+            texts, most = list(pages.values()), None  # next: whom it is named after
+        return ""
+
+    async def _namesake(self, thing: str, trade: str) -> str:
+        """The person a thing is named after, if the article on it doesn't say: they share a name."""
+        reply = await self._ask({"list": "search", "srlimit": 5, "srsearch": f"{trade} {thing}"}, [])
+        shared = [title for title in (reply[1] if reply else {}) if _word_set(title) & _word_set(thing) and title != thing]
+        reply = await self._ask({}, shared[:4]) if shared else None
+        return next((t for t, text in (reply[0] if reply else {}).items() if LIFE.search(text[:600])), "")
+
+    async def _ask(self, more: dict, titles: list[str]) -> tuple[dict[str, str], dict[str, str]] | None:
+        """(first paragraphs of these titles, snippets of the articles found), or None if it is busy."""
+        if time.monotonic() < self._rest_until:
+            return await self._summaries(titles)
+        asked = {"action": "query", "format": "json", **more}
         if titles:
-            asked |= {"titles": "|".join(titles), "redirects": 1}
+            asked |= {
+                "titles": "|".join(titles), "redirects": 1, "prop": "extracts", "exintro": 1,
+                "explaintext": 1, "exlimit": "max",
+            }
         try:
             reply = await self._client.get(self.URL, params=asked)
             if reply.status_code != 200:
                 wait = reply.headers.get("Retry-After", "")
                 self._rest_until = time.monotonic() + (int(wait) if wait.isdigit() else 30)
-                return self.pages(titles)
-            found = reply.json()["query"]
-            exact = [p["title"] for p in found.get("pages", {}).values() if "pageid" in p]
-            notes = {item["title"]: item.get("snippet", "") for item in found["search"]}
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            return self.pages(titles)
-        hits = self.pages([*exact, *notes], notes)
-        self._known[query] = hits
-        if len(self._known) > 500:
-            self._known.popitem(last=False)
-        return hits
+                return await self._summaries(titles)
+            found = reply.json().get("query", {})
+            order = {page["title"]: page.get("extract", "") for page in found.get("pages", {}).values() if "pageid" in page}
+            moved = {item["from"]: item["to"] for key in ("normalized", "redirects") for item in found.get(key, [])}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        intros = {}
+        for title in titles:  # in the order asked for
+            title = moved.get(title, title)
+            title = moved.get(title, title)
+            if title in order:
+                intros[title] = order[title]
+        notes = {
+            item["title"]: html.unescape(re.sub(r"<[^>]+>", "", item.get("snippet", "")))
+            for item in found.get("search", [])
+        }
+        return intros, notes
+
+    async def _summaries(self, titles: list[str]) -> tuple[dict[str, str], dict[str, str]] | None:
+        """The same from the articles' short summaries, which are served separately."""
+        async def one(title: str) -> dict:
+            try:
+                name = quote(title.replace(" ", "_"), safe="")
+                reply = await self._client.get(self.SUMMARY + name, follow_redirects=True)
+                return reply.json() if reply.status_code == 200 else {}
+            except (httpx.HTTPError, ValueError):
+                return {}
+
+        found = await asyncio.gather(*map(one, dict.fromkeys(titles)))
+        intros = {s["title"]: s.get("extract", "") for s in found if s.get("type") == "standard" and s.get("title")}
+        return (intros, {}) if intros else None
 
     @staticmethod
     def pages(titles: list[str], notes: dict[str, str] | None = None) -> list[Hit]:
-        def snippet(title: str) -> str:
-            return html.unescape(re.sub(r"<[^>]+>", "", (notes or {}).get(title, "")))
+        return [Hit(article_url(title), title, (notes or {}).get(title, "")) for title in dict.fromkeys(titles)]
 
-        return [
-            Hit(article_url(title), title, snippet(title))
-            for title in dict.fromkeys(titles)
-        ]
+
+def _titles(query: str) -> list[str]:
+    """Names to look for as titles. "Fern Tower Paris" is also tried without its last word."""
+    found = [name for name in names(query) if " " in name][:2]
+    found += [name.rsplit(" ", 1)[0] for name in found if name.count(" ") > 1]
+    return found[:4]
+
+
+def _describes(query: str) -> bool:
+    """True if the question describes its subject, as in "designer of X" or "longest river in X"."""
+    return bool(SUPERLATIVE.search(query)) or any(re.search(asks, query, re.I) for asks, _ in RELATIONS)
+
+
+def _is_most(text: str, most: str, query: str) -> bool:
+    """True if one sentence calls the subject itself the most, where the question asks about it."""
+    asked = _word_set(query) - STOP - {most.lower()}
+    for sentence in re.split(r"(?<=[a-z)]\.)\s+|\n", text[:1500]):
+        if re.search(rf"\bis (?:\w+ )?the {most}\b", sentence, re.I):
+            return len(asked & _word_set(sentence)) >= min(3, len(asked))
+    return False
+
+
+def _word_set(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower()))
+
+
+def _related(query: str, texts: list[str], relations: list[str]) -> list[str]:
+    """Names from the sentences that state the asked relation, in reading order."""
+    asked = _word_set(query)
+    found: dict[str, None] = {}
+    for says in relations:
+        for text in texts:
+            for sentence in re.split(r"(?<=[a-z0-9)\]]\.)\s+|\n", _spaced(text[:3000])):
+                match = re.search(says, sentence, re.I)
+                if not match:
+                    continue
+                # Names after the word first: "designed by the architect X".
+                for part in (sentence[match.start():], sentence[: match.start()]):
+                    for name in NAME.findall(part):
+                        if 2 <= len(name.split()) <= 5 and not _word_set(name) <= asked:
+                            found.setdefault(name)
+    return list(found)
 
 
 def named_by_results(query: str, hits: list[Hit]) -> list[str]:
@@ -285,6 +439,20 @@ def _note_pages(product: Product, version: str) -> tuple[str, ...]:
     return tuple(pages)[:2]
 
 
+LISTED = re.compile(r"\b(?:released?|releases|versions?|series|lts|stable)\b", re.I)
+
+
+def list_query(query: str) -> str | None:
+    """For "newest" and "previous" questions: a search for the list of all releases or editions."""
+    subject = re.split(r"[?.]\s", AS_OF.sub(" ", query))[0]
+    skip = {"when", "what", "which", "how", "on", "give", "latest", "newest", "find", "the", "previous"}
+    named = [w for w in re.findall(r"[A-Za-z][\w+#-]*", subject) if w[0].isupper() and w.lower() not in skip]
+    if not named or not NEWEST.search(query):
+        return None
+    what = "official release notes list of all releases" if LISTED.search(query) else "list of all editions"
+    return f"{' '.join(dict.fromkeys(named))} {what}"
+
+
 class Releases:
     """What a public list of software life cycles knows about a product."""
 
@@ -338,8 +506,24 @@ def _originals(hits: list[Hit]) -> list[Hit]:
     return [replace(hit, url=copy[1]) for copy, hit in copies if copy]
 
 
+DATA = re.compile(r"/api/|/w/(?:api|index)\.php|/llms(?:-full)?\.txt|\.jsonl?(?:$|\?)|/wiki/(?:Special|Talk|File):", re.I)
+_certain: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()
+
+
+def certain_pages(query: str) -> tuple[Hit, ...]:
+    """Pages the query surely means, by address or found in a register by an earlier search."""
+    return _certain.get(query) or known_pages(query)
+
+
+def _keep(query: str, hits: list[Hit]) -> list[Hit]:
+    _certain[query] = tuple(hits)
+    if len(_certain) > 500:
+        _certain.popitem(last=False)
+    return hits
+
+
 class WithSources:
-    """A web search provider that also offers the sources above, at the same time."""
+    """A web search provider that asks free sources first and pays for a search only if they fail."""
 
     def __init__(self, web, transport: httpx.AsyncBaseTransport | None = None):
         self.web = web
@@ -348,58 +532,117 @@ class WithSources:
         )
         self._encyclopedia = Encyclopedia(self._client)
         self._releases = Releases(self._client)
+        self._registers = Registers(self._client)
 
     async def aclose(self) -> None:
+        await self._registers.aclose()
         await self._client.aclose()
         await self.web.aclose()
 
     async def search(self, query: str, limit: int, max_age_days: int | None) -> list[Hit]:
-        """All sources together. Fails only if the web search does and nothing else helps."""
+        """Free sources, then the web if they don't settle it. Fails only if nothing helps."""
         began = time.monotonic()
-        extras = [asyncio.create_task(self._articles(query)), asyncio.create_task(self._product(query))]
-        failure = None
+        if known := await self._existing(known_pages(query)):
+            return _keep(query, known)
+        if as_of(query):
+            return await self._newest(query, limit, began)
+        free = asyncio.create_task(self._free(query))
+        web = None
         try:
-            found = await self.web.search(query, limit, max_age_days)
-        except EngineError as exc:
-            found, failure = [], exc
+            await asyncio.wait([free], timeout=HEDGE_S)
+            if not (free.done() and free.result()[1]):
+                web = asyncio.create_task(self._web(query, limit, max_age_days))
+                await asyncio.wait([free], timeout=EXTRA_S - HEDGE_S)
+            articles, sure = free.result() if free.done() else ([], False)
+            if sure:
+                return _keep(query, sure) and articles
+            found, failure = await web
         finally:
-            left = max(0.2, EXTRA_S - (time.monotonic() - began))
-            done, late = await asyncio.wait(extras, timeout=left)
-            for task in late:
+            for task in filter(None, (free, web)):
                 task.cancel()
-        articles, product = (task.result() if task in done else None for task in extras)
-        if known_pages(query):
-            found = found[:FEW]  # the page itself is what counts, so leave it the time to open
-        hits = [*known_pages(query), *(articles or []), *found, *_originals(found)]
-        if is_encyclopedic(query):
-            hits = Encyclopedia.pages(named_by_results(query, found)) + hits
-        if product and (release := find_release(query, product, found)):
-            notes = [Hit(url, f"{release.name} {release.version} release notes") for url in release.pages]
-            left = TOTAL_S - (time.monotonic() - began)
-            hits = [*notes, *await self._announcement(release, limit, left), *hits]
-        if failure and not hits:
-            raise failure
-        unique: dict[str, Hit] = {}
-        for hit in hits:
-            if hit.url not in unique or not unique[hit.url].snippet:
-                unique[hit.url] = hit
-        return list(unique.values())
+        if articles:
+            found = Encyclopedia.pages(named_by_results(query, found)) + articles + found
+        return _unique(found, failure)
 
-    async def _articles(self, query: str) -> list[Hit]:
-        return await self._encyclopedia.search(query) if is_encyclopedic(query) else []
+    async def _free(self, query: str) -> tuple[list[Hit], list[Hit]]:
+        """Pages from the registers or the encyclopedia, and those of them that surely answer."""
+        if exact := await self._registers.find(query):
+            return exact, exact
+        if not is_encyclopedic(query):
+            return [], []
+        if not _describes(query) and not BIRTH.search(query):
+            # A question about a named thing: its own article, without asking the search.
+            titles = sorted(_titles(query), key=lambda title: (query.index(title), -len(title)))
+            titles = [title for title in titles if query.index(title) == query.index(titles[0])]
+            if named := await self._existing(Encyclopedia.pages(titles), strict=True):
+                return named[:1], named[:1]
+        articles, sure = await self._encyclopedia.search(query)
+        return articles, articles[:1] if sure else []
 
-    async def _product(self, query: str) -> Product | None:
-        return await self._releases.product(query) if as_of(query) else None
+    async def _existing(self, pages: Sequence[Hit], strict: bool = False) -> list[Hit]:
+        """Those of the known pages that are there, or don't say in time. /find still opens them."""
+        async def there(hit: Hit) -> bool:
+            try:
+                reply = await self._client.head(hit.url, headers=BROWSER, timeout=HEDGE_S)
+            except httpx.TimeoutException:
+                return not strict
+            except (httpx.HTTPError, ValueError):
+                return False
+            return reply.status_code == 200
 
-    async def _announcement(self, release: Release, limit: int, seconds: float) -> list[Hit]:
-        """Results of a search for that release's own page, on the project's own site if we know it."""
-        month = date.fromisoformat(release.day).strftime(" %B %Y") if release.day else ""
-        version = release.version if release.day else f"{release.version}.0"
+        return [hit for hit, ok in zip(pages, await asyncio.gather(*map(there, pages))) if ok]
+
+    @staticmethod
+    async def _within(work, seconds: float, otherwise):
         try:
             async with asyncio.timeout(seconds):
-                sites = {"sites": [release.site]} if release.site else {}
-                return await self.web.search(
-                    f"{release.name} {version} released{month} announcement", limit, None, **sites
-                )
-        except (EngineError, TimeoutError):
-            return []
+                return await work
+        except TimeoutError:
+            return otherwise
+
+    async def _web(
+        self, query: str, limit: int, age: int | None, site: str = ""
+    ) -> tuple[list[Hit], EngineError | None]:
+        """What a paid search finds, kept to one site if it can do that, or why it failed."""
+        web, more = self.web, {}
+        for one in (self.web, getattr(self.web, "primary", None)):  # a search with a backup hides the first one
+            if site and one and "sites" in inspect.signature(one.search).parameters:
+                web, more = one, {"sites": [site]}
+        try:
+            found = await web.search(query, limit, age, **more)
+        except EngineError as exc:
+            return [], exc
+        return [hit for hit in [*found, *_originals(found)] if not DATA.search(hit.url)], None
+
+    async def _newest(self, query: str, limit: int, began: float) -> list[Hit]:
+        """The announcement of the exact release that was newest, or a list of all releases."""
+        product = await self._within(self._releases.product(query), EXTRA_S, None)
+        found, failure = [], None
+        release = find_release(query, product, []) if product else None
+        if not release:
+            asked = [query] if product else [query, list_query(query)]
+            replies = await asyncio.gather(*(self._web(q, limit, None) for q in asked if q))
+            found = [hit for hits, _ in replies for hit in hits]
+            failure = replies[0][1]
+            release = find_release(query, product, found) if product else None
+        if release:
+            month = date.fromisoformat(release.day).strftime(" %B %Y") if release.day else ""
+            version = release.version if release.day else f"{release.version}.0"
+            left = TOTAL_S - (time.monotonic() - began)
+            own, failure = await self._within(
+                self._web(f"{release.name} {version} released{month} announcement", limit, None, release.site),
+                left, ([], failure),
+            )
+            notes = [Hit(url, f"{release.name} {release.version} release notes") for url in release.pages]
+            found = [*notes, *own, *found]
+        return _unique(found, failure)
+
+
+def _unique(hits: list[Hit], failure: EngineError | None) -> list[Hit]:
+    if failure and not hits:
+        raise failure
+    unique: dict[str, Hit] = {}
+    for hit in hits:
+        if hit.url not in unique or not unique[hit.url].snippet:
+            unique[hit.url] = hit
+    return list(unique.values())

@@ -28,6 +28,7 @@ from .models import Account, EngineError, FetchedPage, Hit
 from .sources import STOP, WithSources, names
 
 MAX_HITS = 50
+BUSY_S = 0.7  # how long to wait before asking a busy web search once more
 
 
 class WebProvider(Protocol):
@@ -63,9 +64,11 @@ class TavilyProvider:
             days = min(max_age_days, 36500)
             body["start_date"] = (date.today() - timedelta(days=days)).isoformat()
         try:
-            response = await self._client.post(
-                self.URL, json=body, headers={"Authorization": f"Bearer {self._key}"}
-            )
+            headers = {"Authorization": f"Bearer {self._key}"}
+            response = await self._client.post(self.URL, json=body, headers=headers)
+            if response.status_code == 429:  # too many searches this minute
+                await asyncio.sleep(BUSY_S)
+                response = await self._client.post(self.URL, json=body, headers=headers)
         except (httpx.HTTPError, UnicodeError):
             # "from None": the original error can hold the request, and so the key.
             raise EngineError("internal", "The web search provider did not respond.") from None
@@ -278,22 +281,6 @@ def _result_key(url: str) -> str:
     return parts._replace(query=query, fragment="").geturl()
 
 
-RELEASE = re.compile(r"\b(?:released?|releases|versions?|series|lts|stable)\b", re.I)
-
-
-def list_query(query: str) -> str | None:
-    """For "newest" and "previous" questions: a search for the list of all releases or editions."""
-    if not re.search(r"\b(?:latest|newest|most recent)\b", query, re.I):
-        return None
-    subject = re.split(r"[?.]\s", re.sub(r"\bas of \w+ \d{1,2},? \d{4},?", " ", query, flags=re.I))[0]
-    skip = {"when", "what", "which", "how", "on", "give", "latest", "newest", "find", "the"}
-    names = [w for w in re.findall(r"[A-Za-z][\w+#-]*", subject) if w[0].isupper() and w.lower() not in skip]
-    if not names:
-        return None
-    what = "official release notes list of all releases" if RELEASE.search(query) else "list of all editions"
-    return f"{' '.join(dict.fromkeys(names))} {what}"
-
-
 async def search_for_role(lookup, query: str, role: str | None, timeout: float = 4.0) -> list[Hit]:
     """Run each variant through the caller's selected source and fuse its positions."""
     async def timed(q: str):
@@ -303,10 +290,10 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
         except TimeoutError:
             raise EngineError("internal", "Search timed out.") from None
 
-    subject = " ".join(names(query)) if known_topics(role) else ""  # "launch review" says little to a search
-    queries = [query, *(f"{subject or query} {topic}" for topic in role_topics(role))]
-    if extra := list_query(query):
-        queries.append(extra)
+    queries = [query, *(f"{query} {topic}" for topic in role_topics(role))]
+    if known_topics(role) and (subject := " ".join(names(query))):
+        # The product and what the job needs are enough: "launch review" says little to a search.
+        queries = [f"{subject} {known_topics(role)[0]}"]
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
     if all(isinstance(result, EngineError) and result.code == "internal" for result in lists):
         lists = await asyncio.gather(timed(query), return_exceptions=True)  # one more try

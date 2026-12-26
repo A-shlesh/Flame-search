@@ -656,22 +656,6 @@ def test_first_hand_trust_needs_strong_signs(url, title, text, trust):
 # --- search variants ---
 
 
-def test_newest_question_adds_one_search_for_the_list_of_releases():
-    from engine.search import search_for_role
-
-    asked = []
-
-    async def lookup(q):
-        asked.append(q)
-        return [Hit("https://fern.test/" + str(len(asked)), "Fern")]
-
-    asyncio.run(search_for_role(lookup, "newest Fern release as of March 1, 2025", None))
-    assert asked[1:] == ["Fern official release notes list of all releases"]
-    asked.clear()
-    asyncio.run(search_for_role(lookup, "Fern opening hours", None))
-    assert asked == ["Fern opening hours"]
-
-
 def test_search_is_tried_again_once_when_every_variant_failed():
     from engine.search import search_for_role
 
