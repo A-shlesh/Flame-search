@@ -309,7 +309,7 @@ the write-up.
 
 **Phase 3. Test arena and demo**
 - **Test arena** (`arena/`): small fake websites with traps for all nine blockers, and one command
-  that prints a score per blocker. We only get 20 practice runs, so this is how we test freely. Start
+  that prints a score per blocker. We get 50 practice runs, so use the arena for quick checks. Start
   a simple version early. Every owner adds cases, but use new stories, not copies of practice tasks.
 - **Video, 3 minutes or less:** see below. Record it only after the features work.
 
@@ -344,22 +344,23 @@ Blockers come before extras. If we run late, cut from the bottom of this table.
 
 ## Timetable (IST)
 
-**Our deadline is 10:00 on 27 December.** We get the team pass after 18:00 on 26 December, so there
-are no practice runs before that. Until then, test with the arena and the local check.
+**Our deadline is 10:00 on 27 December.** Practice is already open, and the guide no longer asks for a
+team pass. We have **50 practice runs** and one final. Only Owner 1 starts runs, always with the same
+team name. New runs are limited to 3 a minute and 10 an hour.
 
 | When | What |
 | --- | --- |
 | 26 Dec, 13:15 | Phase 0 merged. Everyone pulls `main` |
 | 16:00 | Phase 1 merged. A small test arena works. Self-test 1 on the public tasks |
-| After 18:00 | Team pass arrives. Practice run 1 straight away, to check site search |
-| 20:00 | Phase 2 merged. Self-test 2, then practice runs 2 to 8 |
+| Now | Practice run 1 on `main`, to check site search. Then one run after each big merge |
+| 20:00 | Phase 2 merged. Self-test 2, then more practice runs |
 | 00:00 | Extras merged. **No new features after this** |
-| 00:00 to 03:00 | Fix failures. Practice runs 9 to 16 |
+| 00:00 to 03:00 | Fix failures. Practice runs after each fix |
 | 03:00 to 06:00 | Final run once two practice runs in a row look good. Record the video |
 | 27 Dec, 06:00 to 08:30 | Write-up, README check, submit |
 
 Final runs open at 18:00 on 26 December. We get **one**, so don't rush it. Ask when that window
-closes. Keep 4 practice runs spare. Take turns sleeping.
+closes. Keep 5 practice runs spare. Take turns sleeping.
 
 ## Merging
 
@@ -375,8 +376,8 @@ After every practice run, write one line in the group chat: score, what failed, 
 
 ## Self-test on the public tasks
 
-The [benchmark guide](https://hack.produck.dev/flame/benchmark/) shows 8 public tasks. We can try them
-ourselves without the team pass. There is no official score, and it doesn't use up a practice run.
+The [benchmark guide](https://hack.produck.dev/flame/benchmark/) shows 14 public tasks. We can try them
+ourselves at any time. There is no official score, and it doesn't use up a practice run.
 
 Owner 1 does this after everyone's Phase 1 is merged, and again after Phase 2:
 1. Start the engine from `main` and try each task using only `/find`, `/inspect` and `/open`.
