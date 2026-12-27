@@ -137,13 +137,17 @@ NAME = re.compile(
 
 
 SEASON = re.compile(
-    r"\b(\d{4})(?:[-–/](\d{2}|\d{4}))? ((?:[A-Z][\w'’]*\.? ?|de |of |the ){1,6}?)(?:(?:season|final|regular|drivers|constructors"
+    r"\b(\d{4})(?:[-–/](\d{2}|\d{4}))? ((?:[A-Z][\w'’]*\.? ?|(?<=[a-z] )\d |de |of |the ){1,6}?)(?:(?:season|final|regular|drivers|constructors"
     r"|championship)\W* ?)*(?:standings|table|season|champion\w*)\b", re.I
 )
 
 
+NAME_FIRST = re.compile(r"\b((?:[A-Z][\w.]*|\d) ?(?:[A-Z][\w.]* ?|\d ?)*)['’]s (\d{4}(?:[-–/]\d{2,4})?) ")  # "Fern League's 2021 table"
+
+
 def seasons(query: str) -> list[str]:
     """Titles a league's or series' season may have, for a question about its standings."""
+    query = NAME_FIRST.sub(r"\2 \1 ", query)
     if not (found := SEASON.search(query)) or not re.search(r"\bstandings|\btable\b|\bchampion|\bpoints\b|\bwins\b", query, re.I):
         return []
     start, end, name = found[1], found[2], found[3].strip()
@@ -154,6 +158,89 @@ def seasons(query: str) -> list[str]:
         year = f"{start}–{end[-2:]}"
         return [f"{year} {name} season", f"{year} {name}"]
     return [f"{start} {name} season", f"{start} {name} World Championship", f"{start} {name}"]
+
+
+def is_results_page(hit: Hit, query: str) -> bool:
+    """True for the season's results on the site of the series itself: "fernleague.org" for the Fern League,
+    and "fernseries.org" for "FS", if the page's title or address has the season's year."""
+    titles = seasons(query)
+    if not titles:
+        return False
+    year, series = re.match(r"(\d{4})\S* (.+?)(?: season)?$", titles[0]).groups()
+    labels = (urlsplit(hit.url).hostname or "").lower().split(".")
+    if len(labels) > 2 and labels[-2] in ("co", "com", "org"):
+        labels.pop()
+    site, short = labels[-2] if len(labels) > 1 else "", re.sub(r"[^a-z0-9]", "", series.lower())
+    spelled = re.fullmatch(rf"{short[0]}[a-z]+{short[1:]}", site) if re.fullmatch(r"[a-z]\d", short) else None  # "f1"
+    about = f"{hit.title} {urlsplit(hit.url).path}"
+    if re.search(r"\bclassification\b", about, re.I):  # of one race
+        return False
+    return bool((site == short or spelled) and year in about and re.search(r"standings|\btable|ranking", about, re.I))
+
+
+def results_query(query: str) -> str:
+    """A short search for a season's official results: "2015 Fern League table official results"."""
+    found = SEASON.search(NAME_FIRST.sub(r"\2 \1 ", query))
+    return f"{found[0]} official results" if found else query
+
+
+SAYS = re.compile(
+    r"\b(?:[Dd]oes|[Dd]o|[Dd]id) ([A-Z][\w.]+) (?:say|state|recommend|advise|consider|describe|claim|define)s?\b(?: that)?"
+    r"|\b[Aa]ccording to ([A-Z][\w.]+),?|\b[Ii]n ([A-Z][\w.]+)['’]s (?:[\w-]+ ){0,3}(?:guidance|documentation|docs|guides?),?")
+
+
+def said_by(query: str) -> tuple[str, str]:
+    """Whose words a question asks for, and the question without that: "Does Fern say locks are needed?"."""
+    found = SAYS.search(query)
+    if not found:
+        return "", query
+    rest = " ".join((query[: found.start()] + query[found.end():]).split())
+    return next(filter(None, found.groups())).lower(), rest
+
+
+MANUAL = re.compile(r"(?:docs|developers?|learn|support)\.")
+
+
+def is_manual(url: str, query: str) -> bool:
+    """True for the documentation of the company whose words the question asks for."""
+    company, host = said_by(query)[0], urlsplit(url).hostname or ""
+    return bool(company and MANUAL.match(host) and company in host.split("."))
+
+
+def manual_sites(company: str, hits: Sequence[Hit]) -> list[str]:
+    """Where the company may keep its documentation, next to its sites among the results."""
+    hosts = dict.fromkeys((urlsplit(hit.url).hostname or "").removeprefix("www.") for hit in hits)
+    own = [host for host in hosts if company in host.split(".")[:-1] and not host.endswith((".github.io", ".gitlab.io"))]
+    manuals = [host for host in own if MANUAL.match(host)]
+    bases = [host for host in own if host not in manuals][:2]
+    return manuals[:2] + [f"{start}.{host}" for host in bases or [f"{company}.com"] for start in ("docs", "developers", "developer")]
+
+
+TWO_VERSIONS = re.compile(r"\b([A-Z][\w.+#]*(?: [A-Z][\w.+#]*)?) v?(\d+(?:\.\d+)+)\b.*?(?<![\d.])v?(\d+(?:\.\d+)+)(?![\d.]*\d)", re.S)
+APART = re.compile(r"\b(?:days?|weeks?|months?|years?|dates?|when|later|earlier|sooner|elapsed|interval)\b", re.I)
+
+
+def two_releases(query: str) -> tuple[str, str, str] | None:
+    """The product and both versions, for a question about the time between two releases."""
+    found = TWO_VERSIONS.search(query) if APART.search(query) else None
+    if not found or found[2] == found[3]:
+        return None
+    product = " ".join(word for word in found[1].split() if word.lower() not in STOP)  # not "Did Fern"
+    return (product, found[2], found[3]) if product else None
+
+
+def _release_page(hits: Sequence[Hit], product: str, version: str) -> Hit | None:
+    """The page on that very version on the product's own site."""
+    name = re.sub(r"[^a-z0-9]", "", product.lower())
+    number = r"[._-]?".join(version.split("."))
+    for hit in hits:
+        parts = urlsplit(hit.url)
+        site = "".join((parts.hostname or "").split(".")[-2:-1]).replace("-", "")
+        own = site == name or len(name) > 3 and site.startswith(name)
+        last = parts.path.rstrip("/").rsplit("/", 1)[-1]
+        if own and re.search(rf"(?<![\d.]){number}(?![\d]|[._-]?\d|[._-]?(?:rc|alpha|beta|[ab]\d|release-candidate))", last):
+            return hit
+    return None
 
 
 def is_encyclopedic(query: str) -> bool:
@@ -714,6 +801,12 @@ class WithSources:
             return _keep(query, known)
         if as_of(query):
             return await self._newest(query, limit, began)
+        if two := two_releases(query):
+            pages, found = await self._both_releases(*two, limit)
+            if pages:
+                return _keep(query, pages)
+            if found:
+                return _unique(found, None)
         free = asyncio.create_task(self._free(query))
         web = None
         try:
@@ -729,6 +822,10 @@ class WithSources:
                 named = (  # a thing that may have a site of its own: not a person's birth, nor a season's table
                     ENCYCLOPEDIA_HOST in sure[0].url and any(" " in name for name in names(query))
                     and not BIRTH.search(query) and not seasons(query))
+                if seasons(query):  # the results on the site of the series itself belong next to the article
+                    found, _ = await (web or self._web(results_query(query), limit, max_age_days))
+                    own = [hit for hit in found if is_results_page(hit, query)]
+                    return _keep(query, [*sure, *own[:1]])
                 if publishers or named:
                     found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
                     own = [hit for hit in found if _is_from(hit.url, publishers) or named and is_own_site(hit.url, query, hit.title)]
@@ -741,7 +838,13 @@ class WithSources:
                     return _keep(query, [*sure, *own[:2]])
                 return _keep(query, sure) and articles
             found, failure = await web
-            if found and (company := absent_company(query, found)):
+            company, rest = said_by(query)
+            if found and company:  # its documentation says it, more likely than a blog
+                left = TOTAL_S - (time.monotonic() - began)
+                own, _ = await self._within(
+                    self._web(rest, limit, max_age_days, *manual_sites(company, found)), left, ([], None))
+                found = own[:5] + found
+            elif found and (company := absent_company(query, found)):
                 own, _ = await self._web(query, limit, max_age_days, *(f"{company}.{end}" for end in ("com", "org", "io", "dev")))
                 found = own[:5] + found
         finally:
@@ -753,6 +856,21 @@ class WithSources:
                 people = [title for name in people[:2] for title in (f"{name} ({trade[0].lower()})", name)] + people[2:]
             found = Encyclopedia.pages(people) + articles + found
         return _unique(found, failure)
+
+    async def _both_releases(self, product: str, one: str, other: str, limit: int) -> tuple[list[Hit], list[Hit]]:
+        """The product's own pages on two versions, if both are there, and all that was found."""
+        lists = await asyncio.gather(*(self._web(f"{product} {v} release date", limit, None) for v in (one, other)))
+        found = [hit for hits, _ in lists for hit in hits]
+        pages = [_release_page(found, product, version) for version in (one, other)]
+        if any(pages) and not all(pages):  # its address usually differs only in the number
+            have, missing = (one, other) if pages[0] else (other, one)
+            page = pages[0] or pages[1]
+            for mark in ("", ".", "-", "_"):
+                url = page.url.replace(have.replace(".", mark), missing.replace(".", mark))
+                if url != page.url and await self._existing([Hit(url, "")], strict=True, found=True):
+                    pages[pages.index(None)] = Hit(url, f"{product} {missing}")
+                    break
+        return (pages if all(pages) else []), found
 
     async def _free(self, query: str) -> tuple[list[Hit], list[Hit]]:
         """Pages from the registers or the encyclopedia, and those of them that surely answer."""

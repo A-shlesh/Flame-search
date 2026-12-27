@@ -7,7 +7,7 @@ import pytest
 
 from engine.models import EngineError, Hit
 from engine.sources import (
-    absent_company,
+    absent_company, is_results_page, manual_sites, results_query, said_by, two_releases,
     _dates_event,
     is_own_site,
     Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, in_english,
@@ -247,6 +247,7 @@ def test_an_archived_copy_leads_to_the_live_page():
         ("2015-16 Fern League table Oakham points", "2015–16 Fern League"),
         ("2012 Fern Cup season standings", "2012 Fern Cup season"),
         ("1998 Tour de Fern final standings", "1998 Tour de Fern"),
+        ("Who came second in Fern Series 1's 2012 drivers' standings?", "2012 Fern Series 1 season"),
     ],
 )
 def test_season_titles(query, title):
@@ -257,10 +258,58 @@ def test_season_titles_need_a_question_about_the_table():
     assert seasons("2012 Fern Cup ticket prices") == [] and seasons("2012 Winter Olympics medal table") == []
 
 
-def test_a_season_leads_to_its_article_without_a_paid_search():
-    web = Web()
+def test_a_season_leads_to_its_article_and_the_series_own_results():
+    own = Hit("https://www.fernleague.org/2015/table", "Table")
+    web = Web(Hit("https://a.test/2015/table", "Fern League table"), own)
     (hits,), _ = run(web, "2015-16 Fern League table Oakham points", reply=wiki({"2015–16 Fern League": "x"}))
-    assert hits[0].title == "2015–16 Fern League" and web.asked == []
+    assert hits[0].title == "2015–16 Fern League" and hits[1:] == [own]
+    assert web.asked == [("2015-16 Fern League table official results",)]
+
+
+@pytest.mark.parametrize("url, title, own", [
+    ("https://www.fern1.org/results/2012", "2012 pilots' standings", True),
+    ("https://www.fern1.org/results/2013", "2013 pilots' standings", False),
+    ("https://www.fern1.org/2012/race-3", "Race 3 classification table", False),
+    ("https://fern1fans.org/2012", "2012 standings", False),
+])
+def test_the_results_page_of_the_series_itself(url, title, own):
+    for query in ("Who came third in the 2012 F1 standings?", "third place in Fern 1's 2012 standings"):
+        assert is_results_page(Hit(url, title), query) is own
+    assert not is_results_page(Hit(url, title), "how tall is the Fern Tower")
+
+
+# --- two releases, and what a company says ---
+
+
+def test_two_releases_are_told_from_other_questions():
+    assert two_releases("Did Fernlang 3.2.0 arrive 52 weeks after 3.1.0?") == ("Fernlang", "3.2.0", "3.1.0")
+    assert two_releases("How many days between Fernlang 3.1 and Fernlang 3.2?") == ("Fernlang", "3.1", "3.2")
+    assert two_releases("Is Fernlang 3.2 faster than 3.1?") is None
+    assert two_releases("When was Fernlang 3.2 released?") is None
+
+
+def test_both_release_pages_are_found_and_a_missing_one_by_its_address():
+    first = Hit("https://fernlang.org/release/fernlang-310", "Fernlang 3.1.0")
+    trial = Hit("https://fernlang.org/release/fernlang-320rc1", "Fernlang 3.2.0rc1")
+    web = Web(trial, Hit("https://a.test/fernlang-320", "Fernlang 3.2.0"), first)
+    there = lambda request: httpx.Response(200 if request.url.path == "/release/fernlang-320" else 404)
+    (hits,), _ = run(web, "How many days passed between Fernlang 3.1.0 and 3.2.0?", reply=there)
+    assert [hit.url for hit in hits] == [first.url, "https://fernlang.org/release/fernlang-320"]
+    assert [query for query, *_ in web.asked] == ["Fernlang 3.1.0 release date", "Fernlang 3.2.0 release date"]
+
+
+def test_whose_words_are_asked_for():
+    assert said_by("Does Fern say locks are enough?") == ("fern", "locks are enough?")
+    assert said_by("According to Fern, are locks enough?") == ("fern", "are locks enough?")
+    assert said_by("Does a lock say when it is open?")[0] == ""
+
+
+def test_a_companys_words_are_looked_up_in_its_documentation():
+    web = Web(Hit("https://www.fern.test/blog/locks", "Locks"))
+    run(web, "Does Fern say locks are enough?")
+    query, *sites = web.asked[-1]
+    assert query == "locks are enough?" and "docs.fern.test" in sites
+    assert manual_sites("fern", [Hit("https://fern.github.io/x", "X")])[0] == "docs.fern.com"
 
 
 def test_addresses_in_english():

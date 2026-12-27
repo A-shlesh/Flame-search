@@ -9,6 +9,7 @@ import pytest
 from engine import rerank
 from engine.extract import extract
 from engine.models import EngineError, FetchedPage, Hit, Slice
+from engine.rank import named_rows, placed_rows
 from engine.search import search_for_role
 from engine.sections import content, find, outline, tidy, whole_tables
 
@@ -470,3 +471,50 @@ def test_search_that_keeps_failing_gives_the_error_in_time():
     with pytest.raises(EngineError):
         search(["slow"])
     assert time.monotonic() - started < 1
+
+
+# --- places in a ranking ---
+
+RANKING = ["Pos. | Pilot | Team | Pts", *(f"{n} | {name} | {team} | {90 - n * 5.5}" for n, (name, team) in enumerate([
+    ("Ada FernFER", "Oak"), ("Tom Reed", "Elm"), ("José Peña", "Oak"), ("Ida Moss", "Ash"), ("Kai Birch", "Elm"),
+    ("Lea Thorn", "Ash"), ("Max Sedge", "Yew")], 1)), "Pos. | Pilot | Team | Pts"]
+
+
+@pytest.mark.parametrize("question, rows", [
+    ("How many points did the runner-up earn?", {0, 1, 2, 3}),
+    ("Who placed third in the 2012 standings?", {0, 2, 3, 4}),
+    ("Which Elm pilot finished fifth?", {0, 4, 5, 6}),
+    ("Who finished directly ahead of Moss?", {0, 3, 4, 5}),
+    ("Who finished right behind Jose Pena?", {0, 2, 3, 4}),
+    ("Who finished between Reed and Birch?", {0, 2, 3, 4, 5}),
+    ("What was the margin between first and second?", {0, 1, 2}),
+    ("Who finished last?", {0, 6, 7}),
+    ("How many points did Ida Moss earn?", set()),
+    ("When did Oak win its first title in the First Division last year?", set()),
+])
+def test_a_place_in_words_gives_its_row_and_the_ones_next_to_it(question, rows):
+    assert placed_rows(RANKING, question) == rows
+
+
+def test_only_a_column_of_places_is_a_ranking():
+    races = ["Round | Town", "1 | Oakham", "2 | Elmton", "3 | Ashby"]
+    assert placed_rows(races, "Which town came third?") == set()
+
+
+def test_accents_and_short_codes_do_not_hide_a_name():
+    assert set(named_rows(RANKING, "points of Jose Pena")) == {3} and set(named_rows(RANKING, "points of Ada Fern")) == {1}
+
+
+def test_the_ranking_comes_before_text_about_it():
+    rows = "".join(f"<tr><td>{'</td><td>'.join(row.split(' | '))}</td></tr>" for row in RANKING[:-1])
+    doc = page(f"<h1>Fern Cup</h1><h2>Pilots</h2><p>{LONG * 9}</p><table>{rows}</table>"
+               f"<h2>Runner-up</h2><p>The runner-up of the standings earns points. {LONG}</p>")
+    query = "How many points did the runner-up earn in the standings?"
+    first = outline(rerank.score_slices(whole_tables(doc.slices), query), query)[0]
+    assert first.kind == "table" and "Tom Reed" in first.text
+
+
+def test_a_question_on_two_releases_shows_the_day_of_the_pages_own():
+    doc = page(f"<h1>Fernlang 3.2.0</h1><p>Release date: Oct. 2, 2023</p><p>{LONG * 9}</p><h2>Changes since 3.1</h2><p>{LONG * 9}</p>")
+    query = "How many days passed between Fernlang 3.1.0 and 3.2.0?"
+    assert "Oct. 2, 2023" in outline(rerank.score_slices(doc.slices, query), query, "Fernlang 3.2.0", doc.slices)[0].text

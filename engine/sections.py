@@ -28,6 +28,7 @@ from .rank import (
     MAIN_TABLE,
     named_columns,
     named_rows,
+    placed_rows,
     NEAR,
     PRICE,
     SAME,
@@ -37,6 +38,7 @@ from .rank import (
     YEARS,
 )
 from .rerank import LINK_LISTS, Scored, is_sidebar, pieces
+from .sources import two_releases
 
 SHORT_PAGE = 600  # tokens
 TINY = 80  # tokens
@@ -274,17 +276,19 @@ def _rows(lines: list[str], query: str) -> set[int]:
             break
         if any(YEAR.fullmatch(cell) for cell in cells) and len(set(_cells(line))) > 1:
             top.update(range(number + 1))
+    if placed := placed_rows(lines, query):
+        return top | placed
     named = [n for n in named_rows(lines, query) if n not in top]
     if len(named) == 1 and named[0] < 3 and not re.search(r"\d", lines[named[0]]):
         top.add(named.pop())  # more column names, such as "Assets | Liabilities"
-    named = named[:MOST_ROWS]
+    named = [n for n in named if lines[n] != lines[0]][:MOST_ROWS]  # long tables repeat their column names
     if not named and len(lines) <= MOST_ROWS + 5 and named_columns(lines[0], query):
         return set(range(len(lines)))  # a whole column was asked for
     if not named:
         scores = line_scores(lines, query)
         best = max(scores[1:], default=0)
         order = sorted(range(1, len(lines)), key=lambda n: -scores[n])
-        named = [n for n in order if n not in top and scores[n] >= 0.6 * best][:FEW_ROWS]
+        named = [n for n in order if n not in top and scores[n] >= 0.6 * best and lines[n] != lines[0]][:FEW_ROWS]
     if named and not any(cell.strip() for n in named for cell in _cells(lines[n])[1:]):
         return _with_group(lines, top | set(named))  # only headings were named
     chosen = top | set(named)
@@ -338,7 +342,10 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
     about the first release of a series.
     """
     plain = re.sub(DATE, " ", query)
-    named = VERSION.search(plain) if re.search(r"\breleased?\b", query, re.I) else None
+    if two := two_releases(query):
+        named = [version for version in map(VERSION.search, two[1:]) if version]
+    else:
+        named = [*VERSION.finditer(plain)][:1] if re.search(r"\breleased?\b", query, re.I) else []
     if not NEWEST.search(query) and not named:
         return []
     asked = re.search(rf"\bas of {DATE}", query, re.I)
@@ -365,7 +372,9 @@ def releases(slices: Sequence[Slice], query: str) -> list[tuple[Slice, int | Non
             parts = tuple(int(part or 0) for part in version.groups())
             if major and parts[0] != int(major.group(1)) or FIRST.search(query) and parts[2]:
                 continue
-            if named and tuple(map(str, parts))[: named.lastindex] != named.groups()[: named.lastindex]:
+            if named and not any(
+                tuple(map(str, parts))[: one.lastindex] == one.groups()[: one.lastindex] for one in named
+            ):
                 continue
             known = found.setdefault(parts, (item, number))
             if known[1] is number is None and len(item.text) > len(known[0].text):
