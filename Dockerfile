@@ -15,6 +15,7 @@ RUN apt-get update \
     && useradd --create-home appuser
 
 COPY engine/ engine/
+RUN python -m engine.rerank && chmod -R a+rX models
 COPY render_app.py .
 USER appuser
 EXPOSE 10000
