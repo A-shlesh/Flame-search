@@ -640,3 +640,13 @@ def test_a_birth_is_shown_from_a_page_of_facts():
         f"<h2>Founder of the Moss Society</h2><p>The founder of the Moss Society had her birth town in mind. {LONG}</p>" + f"<h2>More</h2><p>{LONG}</p>" * 9
     )
     assert "Born: 8 May 1828" in shown_first(body, "Moss Society founder birth award year")
+
+
+def test_a_section_of_many_parts_can_still_be_opened(reader):
+    from engine.sections import MOST_PARTS, together, with_told
+    page = site("Fern Tower", "<h1>Fern Tower</h1>" + "".join(f"<h2>Part {n}</h2><p>Room {n} of the tower holds {n}00 old maps of Dorn harbour. {LONG}</p>" for n in range(12)))
+    slices = tidy(page).slices
+    first = together(list(slices[: MOST_PARTS - 1]))
+    told = " ".join(f"Room {n} of the tower holds {n}00 old maps of Dorn harbour." for n in range(9, 12))
+    shown = with_told([first], slices, told, "old maps in room 10")[0]
+    assert find(page, shown.slice_id) == shown

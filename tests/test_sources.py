@@ -9,6 +9,7 @@ from engine.models import EngineError, Hit
 from engine.sources import (
     absent_company, is_results_page, manual_sites, results_query, said_by, two_releases,
     _dates_event,
+    _without_extras,
     is_own_site,
     Product, WithSources, as_of, asked_release, find_release, is_encyclopedic, in_english,
     known_pages, list_query, named_by_results, names, seasons,
@@ -394,3 +395,9 @@ def test_the_page_that_dates_the_event_is_preferred():
     says = Hit("https://hps.test/a", "Fern Tower", "It was dedicated by the mayor on October 28, 1886.")
     other = Hit("https://hps.test/b", "Fern Tower", "In 1933 the tower was given to the service.")
     assert _dates_event(says, question) > _dates_event(other, question)
+
+
+def test_an_address_loses_only_what_does_not_change_the_page():
+    assert _without_extras("https://a.test/x?hl=en") == "https://a.test/x"
+    assert _without_extras("https://a.test/x?id=7&utm_source=mail#part") == "https://a.test/x?id=7#part"
+    assert _without_extras("https://a.test/x?id=7") == "https://a.test/x?id=7"

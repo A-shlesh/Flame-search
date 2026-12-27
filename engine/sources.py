@@ -761,6 +761,17 @@ _certain: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()
 _passages: OrderedDict[tuple[str, str], str] = OrderedDict()  # (page, question): what the web search found there
 
 
+EXTRAS = re.compile(r"^(?:hl|utm_\w+|ref|reqsrc|featured_on|fbclid|gclid)=", re.I)  # language and advertising
+
+
+def _without_extras(url: str) -> str:
+    """The address without parts that don't change the page."""
+    address, mark, rest = url.partition("?")
+    query, hash_, part = rest.partition("#")
+    kept = "&".join(item for item in query.split("&") if item and not EXTRAS.match(item))
+    return url if not mark or kept == query else address + ("?" + kept if kept else "") + hash_ + part
+
+
 def _page(url: str) -> str:
     parts = urlsplit(url)
     return f"{(parts.hostname or '').removeprefix('www.')}{parts.path.rstrip('/')}?{parts.query}"
@@ -990,6 +1001,7 @@ class WithSources:
             found = await web.search(query, limit, age, **more)
         except EngineError as exc:
             return [], exc
+        found = [replace(hit, url=_without_extras(hit.url)) for hit in found]
         _remember(query, found)
         found = [hit for hit in [*found, *_originals(found)] if not DATA.search(hit.url)]
         return await self._english(query, found), None

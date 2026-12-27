@@ -164,7 +164,7 @@ def whole_tables(slices: Sequence[Slice]) -> list[Slice]:
 
 # --- only the lines that matter ---
 
-MOST_PARTS = 6  # slices opened as one
+MOST_PARTS = 8  # slices opened as one
 SMALL_TABLE, FEW_LINES = 400, 6  # characters and lines; a table up to one of these stays whole
 SMALL_SECTION = 700
 LONG_PAGE = 2000  # tokens; sections of a shorter page stay whole
@@ -1039,7 +1039,8 @@ def with_told(
         words = set(tokenize(copy.text))
         if any(number not in said for number in numbers) or len(words & set(tokenize(said))) < TOLD_WORDS * len(words):
             parts = [copy]
-    return [together([listed[0], *parts]), *listed[1:]] if parts else listed
+    room = MOST_PARTS - listed[0].slice_id.count("+") - 1  # /open joins no more than this
+    return [together([listed[0], *parts[:room]]), *listed[1:]] if parts and room > 0 else listed
 
 
 def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:

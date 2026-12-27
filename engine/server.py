@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import pkgutil
+import re
 import time
 import traceback
 from collections.abc import Awaitable, Callable
@@ -244,12 +245,27 @@ def create_app(
             pages[page] = result
         return result
 
+    loading: dict[str, asyncio.Task] = {}  # pages on their way, shared by /find and /inspect
+
+    def start(url: str) -> asyncio.Task:
+        """Load a page without an account, or join the load that is already running."""
+        if url not in loading:
+            task = loading[url] = asyncio.create_task(load(url, None))
+            task.add_done_callback(lambda done: (loading.pop(url, None), done.cancelled() or done.exception()))
+        return loading[url]
+
     async def open_hit(hit: Hit, account: Account | None, seconds: float) -> Candidate:
         """Open one search result. Never raises: a page that fails is reported as such."""
         doc, warnings, problem = None, (), ""
         try:
-            async with asyncio.timeout(seconds):
-                doc, warnings = await load(hit.url, account, seconds)
+            if account or not PDF_ADDRESS.search(hit.url):
+                async with asyncio.timeout(seconds):
+                    doc, warnings = await load(hit.url, account, seconds)
+            else:  # a large file goes on loading, so that /inspect needn't start again
+                task = start(hit.url)
+                if not (await asyncio.wait([task], timeout=seconds))[0]:
+                    raise TimeoutError
+                doc, warnings = task.result()
             if doc.status in (404, 410):
                 problem = "not_found"
         except TimeoutError:
@@ -312,6 +328,10 @@ def create_app(
         if not (call.source or call.account or call.role):
             told = await asyncio.to_thread(rerank.best_told, sources.told(call.query), call.query)
             ranked = rank.with_told(ranked, told, call.query)
+        shown = {item.hit.url for item in ranked[:3]}
+        for hit in hits:
+            if hit.url in loading and hit.url not in shown:
+                loading[hit.url].cancel()
         payload = {
             "results": [
                 {
@@ -328,14 +348,24 @@ def create_app(
         return _encode(payload)
 
     async def inspect(call: InspectIn) -> bytes:
-        told = "" if call.account else sources.passage(call.url, call.query)
+        settled = sources.certain_pages(call.query) and not sources.is_question(call.query)
+        told = "" if call.account or settled else sources.passage(call.url, call.query)  # a known page needs no hint
         copy = _copy(call.url, sections.best_lines(told, call.query)) if told else None
         try:
-            doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
+            if call.url in loading and not call.account:
+                async with asyncio.timeout(COPY_S if copy else None):
+                    doc, warnings = await asyncio.shield(loading[call.url])
+            else:
+                doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
+        except TimeoutError:
+            if not copy:
+                raise
+            note = Warning("partial", SLOW_COPY)
+            return _encode({"outline": [_listed(copy, [copy])], "warnings": _as_dicts([note])})
         except EngineError as exc:
             if not copy or exc.code not in ("blocked", "internal"):
                 raise
-            note = Warning("partial", "The page could not be opened. This is the web search's own copy of a passage.")
+            note = Warning("partial", SLOW_COPY)
             return _encode({"outline": [_listed(copy, [copy])], "warnings": _as_dicts([note])})
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
@@ -428,6 +458,8 @@ def create_app(
     return app
 
 
+PDF_ADDRESS = re.compile(r"\.pdf(?:$|[?#])|/pdf/", re.I)
+SLOW_COPY = "The page could not be opened. This is the web search's own copy of a passage."
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
 
 
