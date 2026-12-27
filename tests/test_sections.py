@@ -483,3 +483,32 @@ def test_search_that_keeps_failing_gives_the_error_in_time():
     with pytest.raises(EngineError):
         search(["slow"])
     assert time.monotonic() - started < 1
+
+
+# --- court cases and grouped tables ---
+
+
+def test_a_docket_starts_with_its_decisive_steps():
+    def step(day, text):
+        return f"<p>{day}</p><p>{text}</p>"
+
+    briefs = "".join(step(f"Feb {n:02} 2031", f"Brief amicus curiae of Fern {n} filed. {LONG}") for n in range(1, 9))
+    head = "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in (
+        ("No. 30-7", "No. 30-7"), ("Title:", "Alder v. Beacon"), ("Docketed:", "January 9, 2031"), ("Lower Ct:", "Court of Dunes")))
+    doc = page(f"<h1>Docket for 30-7</h1><table>{head}</table>" + step("Jan 07 2031", "Petition for a writ of certiorari filed.")
+               + briefs + step("Mar 03 2031", "Argued. For petitioners: A. Oak.") + step("Jun 05 2031", "Judgment AFFIRMED. Elm, J., delivered the opinion.")
+               + step("Jul 07 2031", "Judgment Issued."))
+    first = outline(rerank.score_slices(doc.slices, "When was judgment issued?", doc.title), "When was judgment issued?", doc.title, doc.slices)[0]
+    for told in ("Court of Dunes", "Jan 07 2031\nPetition", "Mar 03 2031\nArgued", "Jun 05 2031\nJudgment", "Jul 07 2031\nJudgment Issued."):
+        assert told in first.text
+    assert "amicus" not in first.text and find(doc, first.slice_id).text == first.text
+
+
+def test_the_rows_of_a_group_named_in_the_question():
+    rows = "".join(f'<tr><th colspan="3">{name}</th></tr><tr><td>Seats</td><td>{n}</td><td>{n + 1}</td></tr>'
+                   f"<tr><td>Change in seats</td><td>{n + 40}</td><td>0</td></tr>" for n, name in enumerate(
+                       ("Alderland", "Beechland", "Cedarland", "Fernland", "West Fernland", "Heathland", "Ivyland", "Larchland"), 10))
+    doc = page(f"<h1>Seats</h1><p>{LONG * 4}</p><table><tr><th>State</th><th>2030</th><th>2020</th></tr>{rows}</table>")
+    query = "How many seats did Fernland get in 2030?"
+    first = outline(rerank.score_slices(doc.slices, query, doc.title), query, doc.title, doc.slices)[0]
+    assert "Fernland" in first.text and "Seats | 13 | 14" in first.text and "Cedarland" not in first.text and "West" not in first.text

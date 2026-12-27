@@ -109,7 +109,7 @@ def run(web, *queries, reply=lambda request: httpx.Response(404)):
     seen = []
 
     def handler(request):
-        if request.url.host in ("www.sec.gov", "api.nobelprize.org", "www.rfc-editor.org") and request.method == "GET":
+        if request.url.host in ("www.sec.gov", "api.nobelprize.org", "www.rfc-editor.org", "www.supremecourt.gov") and request.method == "GET":
             return httpx.Response(404)  # lists the registers read ahead of time
         seen.append(request)
         return reply(request)

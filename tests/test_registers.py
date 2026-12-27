@@ -5,6 +5,7 @@ import asyncio
 import httpx
 import pytest
 
+from engine import registers
 from engine.registers import Registers, issuer
 
 FILINGS = {
@@ -16,15 +17,25 @@ FILINGS = {
 }
 
 
-def laureate(name, city, motivation, year="1950", gender="female"):
+def laureate(name, city, motivation, year="1950", gender="female", born="1900-05-01"):
     return {
         "knownName": {"en": name}, "fileName": name.split()[-1].lower(), "gender": gender,
-        "birth": {"place": {"city": {"en": city}}}, "wikipedia": {"english": f"https://en.wikipedia.org/wiki/{name.replace(' ', '_')}"},
+        "birth": {"date": born, "place": {"city": {"en": city}}}, "wikipedia": {"english": f"https://en.wikipedia.org/wiki/{name.replace(' ', '_')}"},
         "nobelPrizes": [{"awardYear": year, "category": {"en": "Physics"}, "motivation": {"en": motivation}}],
     }
 
 
+GRANTED = """GRANTED & NOTED LIST
+22-77 # CFX ALDER V. BEACON CO.
+Court: USCA-1 Granted: 6/30/22
+Result: AFFIRMED – Opinion also for Elder, Inc., et al. v. Dept. of Dunes, et al., No. 22-81 - Affirmed.
+22-90 * CFY GORSE V. HEATH
+Court: USCA-2 Granted: 7/1/22"""
+CENSUS = "https://www.census.gov/data/tables/"
+
 TEXTS = {
+    "/orders/22grantednotedlist.pdf": GRANTED,
+    "/data/tables/2020/dec/2020-apportionment-data.html": '<a href="https://www2.census.gov/x-table01.xlsx">x</a> <a href="https://www2.census.gov/x-table01.pdf">PDF</a>',
     "/rfc-index.txt": """
 0901 The Moss Protocol. A. Fern. May 1990. (Obsoleted by RFC9102) (Status: PROPOSED STANDARD)
 
@@ -33,12 +44,21 @@ TEXTS = {
 9103 Glow Signal Exchange (GSX) over Moss. A. Fern. June 2022. (Status: PROPOSED STANDARD)
 
 9104 Musings on TLS. A. Fern. June 2022. (Status: INFORMATIONAL)
+
+9105 The Bark Exchange Notation (JSON) Text Format. A. Fern. June 2022. (Status: INTERNET STANDARD)
+
+9106 JSON Leaves. A. Fern. June 2022. (Status: INTERNET STANDARD)
 """,
     "/assignments/http-status-codes/http-status-codes-1.csv": 'Value,Description,Reference\n499,Moss Too Wet,"[RFC 9107, Section 2]"\n',
     "/assignments/http-fields/field-names.csv": "Field Name,Status\nMoss-Age,permanent,,[RFC-ietf-moss-rfc9108bis-02: Moss],\n",
     "/opinions/slipopinion/22": """<td>22-77</td><td><a href='/opinions/22pdf/22-77_ab.pdf' target='_blank' title="Held.">Alder v. Beacon Co.</a></td>
         <td>21-5</td> <td><a href='/opinions/22pdf/21-5_cd.pdf' title="Held.">Cedar v. Dune</a></td>""",
 }
+
+
+@pytest.fixture(autouse=True)
+def plain_text_for_pdfs(monkeypatch):
+    monkeypatch.setattr(registers, "_pdf_text", bytes.decode)
 
 
 def find(query, exhibit=False):
@@ -50,9 +70,10 @@ def find(query, exhibit=False):
             "2": {"cik_str": 9, "ticker": "OAK", "title": "Oak Stores, Inc."},
         },
         "/submissions/CIK0000000007.json": {"filings": {"recent": FILINGS, "files": []}},
+        "/submissions/CIK0000000008.json": {"filings": {"recent": FILINGS, "files": []}},
         "/2.1/laureates": {"laureates": [
             laureate("Ada Fern", "Oslo", "for the discovery of glowing moss"),
-            laureate("Tom Oak", "Lima", "for the discovery of glowing moss", gender="male"),
+            laureate("Tom Oak", "Lima", "for the discovery of glowing moss", gender="male", born="1870-01-01"),
         ]},
         "/api/xbrl/companyconcept/CIK0000000009/us-gaap/Assets.json": {"units": {"USD": [
             {"form": "10-K", "end": "2022-01-29", "fy": 2021, "accn": "a"},
@@ -67,6 +88,10 @@ def find(query, exhibit=False):
 
     def handler(request):
         path = request.url.path
+        if request.url.host == "en.wikipedia.org":
+            asked = request.url.params["titles"]
+            text = "The FernPhone is a line of telephones made by Larch Timber Inc. in Oslo." if asked == "FernPhone" else ""
+            return httpx.Response(200, json={"query": {"pages": {"1": {"extract": text}}}})
         if path in replies:
             return httpx.Response(200, json=replies[path])
         if path.endswith("-index.htm"):
@@ -148,3 +173,55 @@ def test_who_won_leads_to_the_whole_prize():
 )
 def test_the_standard_in_force_without_its_number(query, number):
     assert find(query) == ([f"https://www.rfc-editor.org/rfc/rfc{number}.html"] if number else [])
+
+
+def test_the_filing_date_is_on_the_filings_own_page():
+    index = FOLDER + "1233/1-23-3-index.htm"
+    assert find("When did Larch file its fiscal 2022 Form 10-K?") == [index]
+    assert find("When was Larch's 2022 annual report filed, and what were net sales?") == [index, FOLDER + "1233/larch22.htm"]
+
+
+def test_a_product_leads_to_its_makers_report():
+    assert find("How much FY2022 net sales came from the FernPhone?") == [
+        "https://www.sec.gov/Archives/edgar/data/8/1233/larch22.htm"]
+    assert find("How much revenue did the film Gorse make in 2022?") == []  # not a question about accounts
+    assert find("How much FY2022 net sales came from the MossPhone?") == []
+
+
+def docket(number):
+    return f"https://www.supremecourt.gov/docket/docketfiles/html/public/{number}.html"
+
+
+@pytest.mark.parametrize(
+    "query, number",
+    [
+        ("Who wrote the Court's opinion in Alder in 2023?", "22-77"),  # a case named by one side
+        ("Which appeals court heard Elder v. Department of Dunes in 2023?", "22-81"),  # decided with another
+        ("Who dissented in Alder in 2023?", "22-77"),
+        ("When was Gorse v. Heath argued in 2023?", "22-90"),  # no opinion yet
+    ],
+)
+def test_the_steps_of_a_case_are_on_its_docket(query, number):
+    assert find(query) == [docket(number)]
+
+
+def test_what_an_opinion_says_is_not_on_the_docket():
+    assert find("Who wrote the opinion in Alder v. Beacon in 2023, and why?")[1:] == [
+        "https://www.law.cornell.edu/supremecourt/text/22-77", "https://www.supremecourt.gov/opinions/22pdf/22-77_ab.pdf"]
+
+
+def test_seats_in_the_house():
+    table, counts = CENSUS + "time-series/dec/apportionment-data-text.html", "https://www2.census.gov/x-table01.pdf"
+    assert find("How many House seats did Fernland gain after the 2020 census?") == [table]
+    assert find("Fernland population used for the 2020 census apportionment of House seats") == [counts, table]
+    assert find("How many House seats did the Moss Party win in 2022?") == []
+
+
+def test_the_youngest_and_the_oldest():
+    assert find("Who is the youngest Nobel winner ever?")[0].endswith("/fern/facts/")
+    assert find("Who is the oldest Nobel physics winner, and when was he born?")[0].endswith("/oak/facts/")
+
+
+def test_the_main_standard_of_a_format():
+    assert find("Is a trailing comma valid JSON?") == ["https://www.rfc-editor.org/rfc/rfc9105.html"]
+    assert find("Is a trailing comma allowed in the JSON files of Fern?") == []  # that program's own rules

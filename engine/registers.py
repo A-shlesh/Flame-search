@@ -2,8 +2,9 @@
 
     hits = await Registers(client).find(query)
 
-Company filings (SEC), Supreme Court opinions, Nobel prizes, internet standards, IANA registries and
-Python proposals. The lists are read whole and searched here, so the query itself is not sent to them.
+Company filings (SEC), Supreme Court cases, House seats (Census Bureau), Nobel prizes, internet standards,
+IANA registries and Python proposals. The lists are read whole and searched here, so the query itself is
+not sent to them. Only the name of a product goes out, to the encyclopedia, to learn who makes it.
 """
 
 from __future__ import annotations
@@ -16,13 +17,15 @@ import io
 import math
 import re
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import date
-from urllib.parse import unquote, urljoin
+from urllib.parse import quote, unquote, urljoin
 
 import httpx
+import pypdfium2
 
 from .extract import parse_date
 from .models import Hit
@@ -34,6 +37,7 @@ if importlib.util.find_spec("sniffio") is None:
 
 BROWSER = {"User-Agent": "Mozilla/5.0 (compatible; AgentSearch/0.1)"}
 KEEP_S = 12 * 3600
+LIST_S = 1.2  # how long to wait for a list that only adds a second page
 FULL_DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4})\b")
 
 
@@ -56,7 +60,8 @@ class Registers:
         """Pages the query clearly means, best first, or none. Never raises."""
         self.warm()
         for asks, look_up in (
-            (FIGURE, self._filings), (CASE, self._opinions), (COURT, self._opinions), (NOBEL, self._laureates), (IANA, self._registries),
+            (FIGURE, self._filings), (CASE, self._opinions), (COURT, self._opinions),
+            (HOUSE, self._house_seats), (NOBEL, self._laureates), (IANA, self._registries),
             (PROPOSAL, self._proposals), (PROTOCOL, self._standards), (LIFE_DATES, self._named_laureate),
         ):
             if asks.search(query):
@@ -77,7 +82,10 @@ class Registers:
             task.cancel()
 
     async def _get_ready(self) -> None:
-        await asyncio.gather(self._companies(), self._people(), self._rfc_list(), return_exceptions=True)
+        await asyncio.gather(
+            self._companies(), self._people(), self._rfc_list(), *map(self._cases, _terms([])[:WARM_TERMS]),
+            return_exceptions=True,
+        )
 
     async def _read(self, url: str, parse: Callable[[httpx.Response], object]):
         """One page or list, kept for hours. A question that gives up doesn't stop the reading."""
@@ -110,7 +118,10 @@ class Registers:
 
     async def _filings(self, query: str) -> list[Hit]:
         companies = await self._companies()
-        if QUARTER.search(query) or not (company := _company(query, companies)):
+        if QUARTER.search(query):
+            return []
+        company = _company(query, companies) or await self._maker(query, companies)
+        if not company:
             return []
         cik = f"{company['cik_str']:010}"
         about = await self._read(f"https://data.sec.gov/submissions/CIK{cik}.json", lambda r: r.json()["filings"])
@@ -139,12 +150,28 @@ class Registers:
             return []
         number, filed, period, document = report
         folder = f"https://www.sec.gov/Archives/edgar/data/{company['cik_str']}/{number.replace('-', '')}/"
-        exhibit = await self._read(f"{folder}{number}-index.htm", lambda r: _annual_exhibit(r.text))
+        index = f"{folder}{number}-index.htm"
+        exhibit = await self._read(index, lambda r: _annual_exhibit(r.text))
         name = f"{company['title']} ({company['ticker']}) 10-K, period ended {period}"
+        if FILED.search(query):  # the report itself doesn't say when it was filed
+            return [Hit(index, f"{name}, filing details", date=filed),
+                    *([Hit(folder + document, name, date=filed)] if AMOUNT.search(query) else [])]
         if exhibit:
             # The statements are in the annual report to shareholders, attached to the 10-K.
             return [Hit(urljoin(folder, exhibit), f"{name}, Exhibit 13", date=filed)]
         return [Hit(folder + document, name, date=filed)]
+
+    async def _maker(self, query: str, companies: list[dict]) -> dict | None:
+        """The company behind a product, for "How much FY2023 net sales came from the FernPhone?"."""
+        product = _product(query)
+        if not product or not ACCOUNTS.search(query):
+            return None
+        about = await self._read(
+            "https://en.wikipedia.org/w/api.php?action=query&format=json&prop=extracts&exintro=1&explaintext=1"
+            f"&exsentences=2&redirects=1&titles={quote(product)}",
+            lambda r: " ".join(page.get("extract", "") for page in r.json()["query"]["pages"].values()),
+        )
+        return _made_by(about, companies)
 
     # --- the Supreme Court ---
 
@@ -154,28 +181,51 @@ class Registers:
         years = [int(year) for year in re.findall(r"\b(20\d{2})\b", query)]
         if docket and not years:
             years = [2001 + int(docket[1][:2])]  # numbered in one term, decided in that or the next
-        now = date.today()
-        last = now.year if now.month >= 10 else now.year - 1  # a term starts in October
-        terms = [y for year in years for y in (year - 1, year)] or list(range(last, last - 8, -1))
-        lists = await asyncio.gather(
-            *(self._read(f"https://www.supremecourt.gov/opinions/slipopinion/{t % 100:02}", lambda r: _slips(r.text))
-              for t in dict.fromkeys(terms) if t <= last),
-            return_exceptions=True,
-        )
-        cases = [case for found in lists if isinstance(found, list) for case in found]
+        lists = await asyncio.gather(*map(self._cases, _terms(years)))
+        cases = [case for found in lists for case in found]
         sides = set(_words(CASE.search(query)[1] or "")) if CASE.search(query) else set()
         if not (sides or docket):  # "the Fern petition"
             sides = {w for name in re.findall(r"(?<!^)(?<![.?!] )\b[A-Z][\w-]+", query) for w in _words(name)} - COURT_WORDS
         fits = [c for c in cases if (docket and c[0] == docket[1]) or (sides and sides <= set(_words(c[1])))]
+        fits = [c for c in fits if c[2]] or fits  # its own opinion before a case only heard or joined to another
         if len({c[0] for c in fits}) != 1:
             return []
         number, name, link = fits[0]
         steps = [Hit(f"https://www.supremecourt.gov/docket/docketfiles/html/public/{number}.html", f"{name}, No. {number}, docket")]
+        if not link or STEPS.search(query) and not REASONS.search(query):
+            return steps  # there is no opinion of its own, or the question isn't about what it says
         return [
             *(steps if STEPS.search(query) else []),
             Hit(f"https://www.law.cornell.edu/supremecourt/text/{number}", f"{name}, No. {number}"),
             Hit(urljoin("https://www.supremecourt.gov/", link), f"{name}, No. {number}"),
         ]
+
+    async def _cases(self, term: int) -> list[tuple[str, str, str]]:
+        """(docket number, name, link to the opinion or "") of the cases of one term. Never raises."""
+        lists = await asyncio.gather(
+            self._read(f"https://www.supremecourt.gov/opinions/slipopinion/{term % 100:02}", lambda r: _slips(r.text)),
+            self._read(f"https://www.supremecourt.gov/orders/{term % 100:02}grantednotedlist.pdf", lambda r: _granted(_pdf_text(r.content))),
+            return_exceptions=True,
+        )
+        return [case for found in lists if isinstance(found, list) for case in found]
+
+    # --- seats in the House ---
+
+    async def _house_seats(self, query: str) -> list[Hit]:
+        """The Census Bureau's tables of the seats each state got: one of all censuses, after one with the counts if asked for them."""
+        year = next((y for y in re.findall(r"\b((?:19|20)\d0)\b", query)), "")
+        table = Hit("https://www.census.gov/data/tables/time-series/dec/apportionment-data-text.html",
+                    "Historical apportionment data: seats of each state, by census")
+        if not year or not re.search(r"\bpopulation\b", query, re.I):
+            return [table]
+        try:
+            async with asyncio.timeout(LIST_S):  # if it takes longer, it is there for the next question
+                page = f"https://www.census.gov/data/tables/{year}/dec/{year}-apportionment-data.html"
+                counts = await self._read(page, lambda r: _first_table(r.text))
+        except (httpx.HTTPError, TimeoutError):
+            counts = None
+        title = f"Apportionment population and number of representatives by state: {year} census"
+        return [*([Hit(counts, title)] if counts else []), table]
 
     # --- Nobel prizes ---
 
@@ -186,7 +236,10 @@ class Registers:
         )
 
     async def _laureates(self, query: str) -> list[Hit]:
-        return _winners(query, await self._people())
+        people = await self._people()
+        if most := AGE_RECORD.search(query):
+            return _by_age(query, people, youngest=most[1].lower() == "youngest")
+        return _winners(query, people)
 
     async def prize_page(self, article: str) -> Hit | None:
         """The prize's own page on the laureate this encyclopedia article is about."""
@@ -224,7 +277,9 @@ class Registers:
             )
             number = _defined_in(query, codes, fields)
         if not number:
-            number = _standard(query, await self._rfc_list())
+            standards = await self._rfc_list()
+            number = _standard(query, standards) or (
+                _main_standard(query, standards) if RULE.search(query) and not PROGRAM.search(query) else None)
         return [Hit(f"https://www.rfc-editor.org/rfc/rfc{number}.html", f"RFC {number}")] if number else []
 
     async def _proposals(self, query: str) -> list[Hit]:
@@ -238,11 +293,14 @@ class Registers:
 # --- annual reports ---
 
 FILING = re.compile(r"\bannual report|\b10[- ]?k\b", re.I)
-FIGURE = re.compile(
-    FILING.pattern + r"|(?=.*(?:\bFY ?\d{2}|\b(?:19|20)\d{2}\b)).*\b(?:net sales|net income|net loss|revenues?|earnings"
+AMOUNT = re.compile(
+    r"\b(?:net sales|net income|net loss|revenues?|earnings"
     r"|operating (?:income|loss|margin)|segments?|total assets|liabilities|inventor(?:y|ies)|goodwill|cash flows?"
     r"|gross (?:margin|profit)|capital expenditures?|research and development|r&d|shares outstanding|dividends?)\b", re.I
 )
+FIGURE = re.compile(FILING.pattern + rf"|(?=.*(?:\bFY ?\d{{2}}|\b(?:19|20)\d{{2}}\b)).*{AMOUNT.pattern}", re.I)
+FILED = re.compile(r"\b(?:when|dates?|day)\b.*\b(?:file|filed|filing|submit(?:ted)?)\b|\bfil(?:ed|ing) (?:date|day|on)\b", re.I)
+ACCOUNTS = re.compile(r"\bFY ?\d{2}|\bfiscal\b|\bnet sales\b|\bsegments?\b|\b10-?K\b|\bannual report\b", re.I)  # of a company, not a film
 QUARTER = re.compile(r"\b(?:first|second|third|fourth) quarter\b|\bQ[1-4]\b|\b10-?Q\b|\bquarterly\b", re.I)
 LEGAL = frozenset("the a of company corporation corp inc co com plc ltd llc group holding new de ag nv sa".split())
 
@@ -278,6 +336,24 @@ def _company(query: str, companies: list[dict]) -> dict | None:
         named = [(words, c) for words, c in named if words and words <= capitals and (sentence or asked[0] in words)]
         return max(named, key=lambda pair: len(pair[0]), default=(None, None))[1]
     return min(fits, key=lambda c: len(set(_words(c["title"])) - set(asked) - LEGAL), default=None)
+
+
+def _product(query: str) -> str:
+    """The first name in a question that is not its first word: "FernPhone", "fernCloud 5"."""
+    text = re.sub(r"^\W*\w+", "", query)
+    names = re.findall(r"\b(?:[A-Z][\w-]*|[a-z]+[A-Z]\w*)(?: (?:[A-Z][\w-]*|\d+\b(?!,)))*", text)
+    return next((name for name in names if not re.match(r"FY ?\d", name) and not set(_words(name)) <= NOT_NAMES), "")
+
+
+def _made_by(about: str, companies: list[dict]) -> dict | None:
+    """The first company named as the maker or owner in the opening of an article."""
+    owner = re.search(r"\b(?:by|subsidiary of|division of|part of|owned)\b(.*)", about, re.S)
+    named = [(set(_words(c["title"])) - LEGAL, c) for c in companies] if owner else []
+    for name in re.findall(r"[A-Z][\w&-]*(?:[ .]+[A-Z][\w&-]*)*", owner[1] if owner else ""):
+        fits = [(words, c) for words, c in named if words and words <= set(_words(name))]
+        if fits:
+            return max(fits, key=lambda pair: len(pair[0]))[1]
+    return None
 
 
 def _annual_report(filings: dict, days: list[str], years: list[str]) -> tuple[str, str, str, str] | None:
@@ -321,14 +397,50 @@ def _annual_exhibit(index: str) -> str | None:
 CASE = re.compile(
     r"([A-Z][\w.'’-]*,? v\.? (?:[A-Z][\w.'’-]*))|\bSupreme Court\b.*\b\d{2}-\d{1,4}\b|\b(?:No\.|docket)\s*\d{2}-\d{1,4}\b"
 )
-COURT = re.compile(r"\bsupreme court\b|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bjustice [A-Z]", re.I)
+COURT = re.compile(
+    r"\bthe court['’]s (?:opinion|decision|ruling|judgment)\b|\b(?:majority|dissenting|concurring) opinion\b"
+    r"|\bdissent(?:s|ed)?\b|\bopinion of the court\b|\bwrote the (?:majority|dissent|opinion)\b|\bsupreme court\b|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bjustice [A-Z]", re.I
+)
 STEPS = re.compile(  # what the court's list of steps in a case tells, and the opinion doesn't
     r"\bdocket(?:ed)?\b(?! (?:no\b|number))|\bpetition\b|\bjudgment issued\b|\bissued? (?:the|its) judgment\b|\bappeals court\b|\blower court\b"
-    r"|\btook (?:no )?part\b|\bargued\b", re.I)
+    r"|\btook (?:no )?part\b|\bdissented\b|\bargued\b|\bdecided? the (?:case|merits)\b"
+    r"|\bwrote the (?:court['’]s |majority |main |lead )?(?:opinion|dissent|majority)\b", re.I)
+REASONS = re.compile(r"\b(?:why|h[eo]ld|holding|reason\w*|rules?|ruled|say|said|says|argue|standard|test|mean\w*|explain\w*)\b", re.I)
+WARM_TERMS = 4  # terms whose lists are read when the server starts
 COURT_WORDS = frozenset(
     "supreme court justice chief united states us u.s january february march april may june july august september october "
     "november december".split()
 )
+
+
+def _terms(years: list[int]) -> list[int]:
+    """The terms in which a case of these years was heard, or the last eight. A term starts in October."""
+    now = date.today()
+    last = now.year if now.month >= 10 else now.year - 1
+    terms = [term for year in years for term in (year - 1, year)] or range(last, last - 8, -1)
+    return [term for term in dict.fromkeys(terms) if term <= last]
+
+
+_pdf = threading.Lock()  # the PDF library reads one file at a time
+
+
+def _pdf_text(raw: bytes) -> str:
+    with _pdf:
+        document = pypdfium2.PdfDocument(raw)
+        try:
+            return "\n".join(page.get_textpage().get_text_range() for page in document)
+        finally:
+            document.close()
+
+
+def _granted(text: str) -> list[tuple[str, str, str]]:
+    """(docket number, name, "") of the cases the court took in a term, with those decided together with another."""
+    text = " ".join(text.split())
+    found = re.findall(r"\b(\d{2}-\d{1,4}) (?:[#*] ?)?(?:[A-Z]{3} )?([A-Z][^a-z:]+ V\. [^a-z:]+?) (?=Court:)", text)
+    found += [(number, name) for name, number in re.findall(
+        r"\bfor ((?:(?!\bfor\b)[^:;]){3,120}? v\. [^:;]{3,120}?), No\. (\d{2}-\d{1,4})", text)]
+    named = [(number, re.sub(r"\bDept\.", "Department", name, flags=re.I).title()) for number, name in found]
+    return [(number, name.replace(" V. ", " v. "), "") for number, name in named]
 
 
 def _slips(page: str) -> list[tuple[str, str, str]]:
@@ -339,6 +451,19 @@ def _slips(page: str) -> list[tuple[str, str, str]]:
     return [(number, html.unescape(name).strip(), link) for number, link, name in rows]
 
 
+# --- seats in the House ---
+
+HOUSE = re.compile(
+    r"(?=.*(?:\bcensus\b|\bapportion))(?=.*(?:\bseats?\b|\brepresentatives\b|\bapportion)).*\b(?:house|congress\w*|apportion\w*)\b", re.I
+)
+
+
+def _first_table(page: str) -> str | None:
+    """The address of the table with each state's count and seats, on the page of one census."""
+    found = re.search(r'href="([^"]*table-?0?1\.pdf|[^"]*transmittal-table\.pdf)"', page)
+    return found[1] if found else None
+
+
 # --- Nobel prizes ---
 
 NOBEL = re.compile(r"\bnobel\b", re.I)
@@ -347,6 +472,7 @@ FIELDS = {  # words of a question -> the field in the prize's own addresses
     "physics": "physics", "physic": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
     "literature": "literature", "peace": "peace", "economic": "economic-sciences", "economics": "economic-sciences",
 }
+AGE_RECORD = re.compile(r"^(?!.*\b(?:living|alive)\b).*\b(youngest|oldest)\b", re.I)
 VAGUE = frozenset(
     "nobel prize laureate co winner recipient birth born award date day year first later previous before joint "
     "biography history name effect discovery work person the a an and of in for to by at on with who when which".split()
@@ -370,11 +496,29 @@ def _prizes(laureates: list[dict]) -> list[dict]:
         if not (name and prizes and person.get("fileName")):
             continue
         found.append({
+            "born": (person.get("birth") or {}).get("date", ""),
             "name": name, "file": person["fileName"], "gender": person.get("gender"), "prizes": prizes,
             "article": (person.get("wikipedia") or {}).get("english"),
             "words": set(_words(f"{name} {places} {' '.join(p[2] for p in prizes)}")), "own": set(_words(name)),
         })
     return found
+
+
+def _by_age(query: str, people: list[dict], youngest: bool) -> list[Hit]:
+    """The youngest or oldest laureate on the day of the award, 10 December, of all or in one field."""
+    words = set(_words(query))
+    field = next((FIELDS[w] for w in words if w in FIELDS), None)
+    # "she" may only be how the question speaks of the answer.
+    gender = "female" if words & (WOMAN - {"she", "her"}) else "male" if words & (MAN - {"he", "his"}) else None
+    ages = [
+        ((int(year) - int(p["born"][:4])) * 372 + (12 - int(p["born"][5:7])) * 31 + 10 - int(p["born"][8:10]), p, year)
+        for p in people if re.fullmatch(r"\d{4}-\d\d-\d\d", p["born"]) and (not gender or p["gender"] == gender)
+        for year, f, _ in p["prizes"] if not field or f == field
+    ]
+    if not ages:
+        return []
+    _, person, year = (min if youngest else max)(ages, key=lambda found: found[0])
+    return _winners(f"nobel {field or ''} {person['name']} {year}", [person])
 
 
 def _winners(query: str, people: list[dict]) -> list[Hit]:
@@ -428,11 +572,15 @@ def _winners(query: str, people: list[dict]) -> list[Hit]:
 
 PROTOCOL = re.compile(
     r"^(?!.*\bRFC ?\d)(?=.*\b(?:protocol|headers?|status|frames?|handshake|record types?|methods?|standard|specification"
-    r"|response codes?|grant|cookies?)\b).*\b(?:HTTP(?:/[\d.]+)?|TLS|DNS|DNSSEC|SMTP|IMAP|WebSocket|OAuth|QUIC|SSH|FTP|BGP|DHCP"
+    r"|response codes?|grant|cookies?|valid|invalid|allowed|legal|permitted)\b).*\b(?:HTTP(?:/[\d.]+)?|TLS|DNS|DNSSEC|SMTP|IMAP|WebSocket|OAuth|QUIC|SSH|FTP|BGP|DHCP"
     r"|IPv[46]|TCP|UDP|JSON|JWT|URI|SIP|LDAP|NTP|MQTT|ICMP|TOTP|HMAC)\b", re.I
 )
 
 
+RULE = re.compile(  # asks what the standard itself says, not how to use some program
+    r"\b(?:valid|invalid|allowed|legal|permitted|must|names?|means?|indicates?|tells?|lists?|carr(?:y|ies)|defines?)\b", re.I
+)
+PROGRAM = re.compile(r"(?<![.?!] )(?<!^)\b[A-Z][a-z]+\b")  # another name in the question: "in Fern"
 RFC = re.compile(r"\bRFC ?(\d+)|\brfc(\d+)bis\b")  # or the one a finished draft will replace
 FULL_NAMES = {  # protocols whose standard doesn't give the short name in its title
     "smtp": "simple mail transfer", "imap": "internet message access", "bgp": "border gateway 4",
@@ -459,8 +607,9 @@ def _defined_in(query: str, codes: list[list[str]], fields: list[list[str]]) -> 
 
 
 def _rfcs(reply: httpx.Response) -> list[tuple[str, frozenset[str]]]:
-    """(number, words of the title) of the standards in force, newest first."""
+    """(number, words of the title) of the standards in force, newest first, then the main one of each short name."""
     found = []
+    main: dict[str, tuple[bool, int, int]] = {}
     for entry in re.split(r"\n\s*\n", reply.text):
         entry = " ".join(entry.split())
         match = re.match(r"(\d{4}) (.+?)\. (?:[A-Z]\.|\w+ \w+\. )", entry)
@@ -468,15 +617,27 @@ def _rfcs(reply: httpx.Response) -> list[tuple[str, frozenset[str]]]:
             continue
         # "Transport Layer Security (TLS)" is asked for as "TLS".
         title = match[2]
+        if "Status: INTERNET STANDARD" in entry:
+            # The one that explains the short name, "(JSON)", else the one with the shortest title.
+            for short in re.findall(r"\b[A-Z]{3,}\b", title):
+                fit = (f"({short})" not in title or title.count("(") > 1, len(_words(title)), int(match[1]))
+                main[short] = min(fit, main.get(short, fit))
         found.append((match[1].lstrip("0"), frozenset(_words(re.sub(r"\([^)]*\)", "", title))) - TITLE_FILLER))
         for short in re.findall(r"\(([A-Z][\w-]*)\)", title):
             letters = len(re.findall(r"[A-Z]", short))
             title = re.sub(rf"(?:[\w-]+ ){{1,{letters}}}\({short}\)", short, title)
         if title != match[2]:
             found.append((match[1].lstrip("0"), frozenset(_words(title)) - TITLE_FILLER))
-    return found[::-1]
+    return found[::-1] + [(str(fit[-1]), FULL_STANDARD | {short}) for short, fit in main.items()]
 
 
+def _main_standard(query: str, standards: list[tuple[str, frozenset[str]]]) -> str | None:
+    """The full Internet Standard on the first format or protocol a question names."""
+    main = {short: number for number, words in standards if FULL_STANDARD <= words for short in words - FULL_STANDARD}
+    return next((main[short] for short in re.findall(r"\b[A-Z]{3,}\b", query) if short in main), None)
+
+
+FULL_STANDARD = frozenset({"(full standard)"})  # marks an entry with the short names in its title
 TITLE_FILLER = frozenset("the a an and of in for to by with from version using protocol".split())
 
 

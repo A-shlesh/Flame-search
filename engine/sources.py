@@ -27,7 +27,7 @@ import httpx
 from .extract import parse_date
 from .fetch import GuardedClient
 from .models import EngineError, Hit
-from .registers import BROWSER, Registers
+from .registers import AGE_RECORD, BROWSER, NOBEL, Registers
 
 AGENT = {"User-Agent": "AgentSearch/0.1 (search engine)"}
 WIKI_AGENT = "AgentSearch/0.1 (https://github.com/A-shlesh/hack-the-flame)"  # it refuses bursts from unnamed apps
@@ -784,7 +784,7 @@ class WithSources:
                 named = (  # a thing that may have a site of its own: not a person's birth, nor a season's table
                     ENCYCLOPEDIA_HOST in sure[0].url and any(" " in name for name in names(query))
                     and not BIRTH.search(query) and not seasons(query))
-                if publishers or named or full:
+                if publishers and not _is_from(sure[0].url, publishers) or named or full:
                     found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
                     own = [hit for hit in found if _is_from(hit.url, publishers) or named and is_own_site(hit.url, query, hit.title)]
                     if re.search(r"\b(?:year|when|date)\b", query, re.I):
@@ -812,7 +812,8 @@ class WithSources:
 
     async def _free(self, query: str) -> tuple[list[Hit], list[Hit]]:
         """Pages from the registers or the encyclopedia, and those of them that surely answer."""
-        if not RECORD.search(query) and (exact := await self._registers.find(query)):
+        by_age = NOBEL.search(query) and AGE_RECORD.search(query)  # the prize's own list has every birth date
+        if (by_age or not RECORD.search(query)) and (exact := await self._registers.find(query)):
             return exact, exact
         if season := await self._existing(Encyclopedia.pages(seasons(query)), strict=True):
             return season[:1], season[:1]
