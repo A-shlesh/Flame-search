@@ -632,3 +632,11 @@ def test_a_question_on_two_releases_shows_the_day_of_the_pages_own():
     doc = page(f"<h1>Fernlang 3.2.0</h1><p>Release date: Oct. 2, 2023</p><p>{LONG * 9}</p><h2>Changes since 3.1</h2><p>{LONG * 9}</p>")
     query = "How many days passed between Fernlang 3.1.0 and 3.2.0?"
     assert "Oct. 2, 2023" in outline(rerank.score_slices(doc.slices, query), query, "Fernlang 3.2.0", doc.slices)[0].text
+
+
+def test_a_birth_is_shown_from_a_page_of_facts():
+    body = (
+        "<title>Ada Fern - Facts</title><h1>Ada Fern</h1><h2>Facts</h2><p>Ada Fern</p><p>Born: 8 May 1828, Dorn, Alderland</p><p>Prize share: 1/2</p>"
+        f"<h2>Founder of the Moss Society</h2><p>The founder of the Moss Society had her birth town in mind. {LONG}</p>" + f"<h2>More</h2><p>{LONG}</p>" * 9
+    )
+    assert "Born: 8 May 1828" in shown_first(body, "Moss Society founder birth award year")

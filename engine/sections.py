@@ -598,6 +598,16 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
     return [together(found[:MOST_PARTS])]
 
 
+BORN = re.compile(r"^born:? .*\b1[0-9]\d\d\b|^born:? .*\b20\d\d\b", re.I | re.M)
+
+
+def _born(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """For a question about a birth: the part of a page of facts with a line such as "Born: 8 May 1828, Dorn"."""
+    if not re.search(r"\bbirth|\bborn\b", query, re.I):
+        return []
+    return [item for item in slices[:TOP] if item.kind == "section" and BORN.search(item.text) and len(item.text) <= LONGEST][:1]
+
+
 def _fact_rows(lines: list[str], asked: set[str], is_table: bool) -> list[int]:
     """Rows such as "Born | 1815", or two short lines that say the same."""
     found: list[int] = []
@@ -929,6 +939,7 @@ def outline(
         or _definition(slices, query)
         or _overview(slices, query, page_title)
         or _facts(slices, query, page_title)
+        or _born(slices, query)
         or _by_version(slices, query)
         or _named_section(ranked, slices, query)
     )
