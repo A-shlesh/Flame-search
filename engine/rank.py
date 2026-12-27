@@ -12,6 +12,7 @@ import logging
 import math
 import re
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -23,7 +24,10 @@ from urllib.parse import unquote, urlsplit
 from .extract import parse_date, visible_date
 from .registers import issuer
 from .search import companion, known_topics, role_topics
-from .sources import DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_question, names
+from .sources import (
+    DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_manual,
+    is_question, names,
+)
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
 log = logging.getLogger("engine")
@@ -619,7 +623,7 @@ def _answer_score(hit: Hit, slices: Sequence[Slice], query: str, weights: dict[s
     score = 3 * _passage_score(slices, weights)
     if SOCIAL.search(urlsplit(hit.url).hostname or ""):
         score -= 8
-    score += _version_score(hit, query) + _fit_score(hit, query)
+    score += _version_score(hit, query) + _fit_score(hit, query) + 3 * is_manual(hit.url, query)
     if UNOFFICIAL_COPY.search(urlsplit(hit.url).hostname or "") and not _is_foreign(query):
         score -= 5  # a test or regional copy of the maker's site
     if is_encyclopedic(query) and not ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
@@ -714,11 +718,13 @@ def _is_date_word(word: str) -> bool:
 
 def _name_words(text: str) -> set[str]:
     """Words to compare names by, with "inventories" and "inventory" as one."""
+    if not text.isascii():  # "Peña" and "Pena" are one name
+        text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     words = set(tokenize(text)) - STOPWORDS
     return {word[:-2] + "y" if word.endswith("ie") else word for word in words}
 
 
-ASIDE = re.compile(r"\([^)]*\)|\[[^\]]*\]|[*†‡§]")  # "Japan (JPN)*", "Inventories [4]"
+ASIDE = re.compile(r"\([^)]*\)|\[[^\]]*\]|[*†‡§]|(?<=[a-zà-ÿ]{3})[A-Z]{3}\b")  # "Japan (JPN)*", "Inventories [4]", "Ana FernFER"
 NAME_WORDS = 10  # a cell with more words is a description, not a name
 
 
@@ -795,6 +801,69 @@ def named_rows(rows: Sequence[str], query: str) -> dict[int, set[str]]:
             found[number] = max(names, key=len)
     every = {frozenset(name) for name in found.values()}
     return {n: name for n, name in found.items() if not any(name < other for other in every)}
+
+
+# --- places in a ranking ---
+
+ORDINALS = {word: n for n, word in enumerate(
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth".split(), 1
+)} | {"winner": 1, "champion": 1, "runner-up": 2, "runner up": 2, "runners-up": 2}
+PLACE = re.compile(  # small letters only: "First Division" is a name
+    r"\b(?:(runners?[- ]up|winner|champion)\b|(" + "|".join([*list(ORDINALS)[:12], r"\d{1,2}(?:st|nd|rd|th)"]) + r")"
+    r"(?=\s*(?:[?.,;:)]|$)|[- ](?:plac|position|spot|rank|finish|overall|in\b|and\b|from\b|to\b|on\b|at\b|with\b"
+    r"|most\b|highest\b|largest\b|biggest\b|best\b)))"
+)
+BOTTOM = re.compile(r"\b(?:finish\w*|came|plac\w+|rank\w*|was|were|in) (?:dead )?last(?! (?:year|season|week|month)\b)|\blast[- ]place|\bbottom\b", re.I)
+THING = r"(?:the )?([A-ZÀ-Þ][\w'’.-]*(?: [A-ZÀ-Þ][\w'’.-]*)*)"
+NEXT_TO = re.compile(rf"\b(?:(?:finish|plac|rank)\w*|came|was|directly|immediately|just|right) (?:\w+ )?(?:ahead of|in front of|above|behind|below|after|before) {THING}")
+BETWEEN = re.compile(rf"\b(?:(?:finish|plac|rank)\w*|came|was) (?:\w+ )?between {THING} and {THING}")
+PLACE_COLUMN = re.compile(r"\W*(?:pos(?:ition)?|place?|pl|rank(?:ing)?|rk|standing)?\W*", re.I)
+MOST_BETWEEN = 10  # rows
+
+
+def _places(rows: Sequence[str]) -> dict[int, int]:
+    """Row number -> place, for a table whose first or second column counts 1, 2, 3."""
+    cells = [row.split(" | ") for row in rows]
+    for column in (0, 1):
+        found: dict[int, int] = {}
+        for number, row in enumerate(cells):
+            place = re.fullmatch(r"[=T]?(\d{1,3})(?:st|nd|rd|th)?[.=]?", row[column].strip()) if len(row) > column + 1 else None
+            if place and (not found and place[1] == "1" or found and 0 <= int(place[1]) - max(found.values()) <= 3):
+                found[number] = int(place[1])
+        start = min(found, default=0)
+        if start and len(set(found.values())) > 2 and PLACE_COLUMN.fullmatch(cells[start - 1][column]):
+            return found
+    return {}
+
+
+def placed_rows(rows: Sequence[str], query: str) -> set[int]:
+    """The rows at the place a question asks for in words, such as "third" or "directly ahead of X".
+
+    One place comes with the rows next to it. The column names are included.
+    """
+    asked = {ORDINALS.get(word) or int(re.sub(r"\D", "", word) or 2) for pair in PLACE.findall(query) for word in pair if word}
+    between = BETWEEN.search(query)
+    beside = between or NEXT_TO.search(query)
+    bottom = BOTTOM.search(query)
+    if not (asked or beside or bottom) or not (places := _places(rows)):
+        return set()
+    numbers = list(places)
+    if beside:
+        cells = {n: [_name_words(ASIDE.sub(" ", cell)) for cell in rows[n].split(" | ")] for n in numbers}
+        spots = []
+        for name in map(_name_words, beside.groups()):
+            spots += [spot for spot, n in enumerate(numbers) if any(name <= cell for cell in cells[n])][:1]
+        if len(spots) < len(beside.groups()):
+            return set()
+        if between and max(spots) - min(spots) < MOST_BETWEEN:
+            spots = list(range(min(spots), max(spots) + 1))
+    else:
+        spots = [spot for spot, n in enumerate(numbers) if places[n] in asked]
+        spots += [len(numbers) - 1] * bool(bottom)
+    if len(spots) == 1:
+        spots = [spot for spot in range(spots[0] - 1, spots[0] + 2) if 0 <= spot < len(numbers)]
+    head = range(min(numbers[0], 3))
+    return {*head, *(numbers[spot] for spot in spots)} if spots else set()
 
 
 YEARS = r"\b(?:1\d|20)\d\d\b"

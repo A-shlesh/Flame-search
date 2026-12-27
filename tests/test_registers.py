@@ -130,6 +130,11 @@ def test_statements_in_an_exhibit_and_unknown_companies():
     assert issuer("The Larch Company's FY2022 10-K") == ["larch"]
 
 
+def test_a_year_and_field_mean_the_prize_without_its_name():
+    assert find("Which 1950 Physics laureate received one half individually?") == [
+        "https://www.nobelprize.org/prizes/physics/1950/summary/"]
+
+
 def test_a_described_laureate():
     assert find("Nobel glowing moss Lima born laureate birth") == [
         "https://www.nobelprize.org/prizes/physics/1950/oak/facts/", "https://en.wikipedia.org/wiki/Tom_Oak"]

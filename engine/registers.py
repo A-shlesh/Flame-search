@@ -466,7 +466,7 @@ def _first_table(page: str) -> str | None:
 
 # --- Nobel prizes ---
 
-NOBEL = re.compile(r"\bnobel\b", re.I)
+NOBEL = re.compile(r"\bnobel\b|\b(?:19|20)\d\d (?:physics|chemistry|medicine|physiology|literature|peace|economics) laureates?\b", re.I)
 LIFE_DATES = re.compile(r"\bborn\b|\bbirth|\bdied?\b", re.I)
 FIELDS = {  # words of a question -> the field in the prize's own addresses
     "physics": "physics", "physic": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
@@ -474,7 +474,7 @@ FIELDS = {  # words of a question -> the field in the prize's own addresses
 }
 AGE_RECORD = re.compile(r"^(?!.*\b(?:living|alive)\b).*\b(youngest|oldest)\b", re.I)
 VAGUE = frozenset(
-    "nobel prize laureate co winner recipient birth born award date day year first later previous before joint "
+    "individually alone nobel prize laureate co winner recipient birth born award date day year first later previous before joint "
     "biography history name effect discovery work person the a an and of in for to by at on with who when which".split()
 )
 WOMAN = frozenset("woman women female mother daughter she her".split())
