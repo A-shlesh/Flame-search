@@ -833,3 +833,24 @@ def test_the_release_notes_come_before_the_plan_of_the_release():
     read = [Candidate(plan, doc(plan, body)), Candidate(notes, doc(notes, "April 3, 2023. Welcome to Fern 4.2! These release notes cover the new features. " * 4))]
     for pages in (slow, read):
         assert order_candidates(pages, QueryContext(query))[0].hit.url == notes.url
+
+
+def test_a_site_named_after_the_subject_is_not_called_official():
+    from engine import sources
+    from engine.models import Candidate
+    from engine.rank import order_candidates
+    query = "How tall is Mount Fern?"
+    article, fans = Hit("https://en.wikipedia.org/wiki/Mount_Fern", "Mount Fern"), Hit("https://mount-fern.org/height/", "Mount Fern height")
+    sources._keep(query, [article, fans])
+    text = "Mount Fern is a mountain in Alderland. Its height is 4,120 m above the sea, measured in 2020. " * 4
+    pages = [Candidate(hit, Document(hit.url, 200, hit.title, None, (Slice("s-1", "section", hit.title, (hit.title,), text + hit.title),))) for hit in (fans, article)]
+    first, *rest = order_candidates(pages, QueryContext(query))
+    assert first.hit.url == article.url and all(item.trust < 0.8 for item in rest)
+
+
+def test_a_job_gets_the_page_that_holds_its_facts():
+    from engine.rank import _job_score
+    limits = Hit("https://docs.fern.test/jobs/limits", "Fern Jobs limits")
+    assert _job_score(limits, "Memory 128 MB to 10 GB. Time 15 minutes. 1,000 requests per second. 30 days.", "engineering") > 0
+    assert _job_score(limits, "This page links to our limits.", "engineering") < 0
+    assert _job_score(Hit("https://fern.test/blog/category/jobs/page/10/", "Fern Jobs"), "", "security") < 0

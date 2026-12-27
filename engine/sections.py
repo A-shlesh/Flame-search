@@ -789,7 +789,7 @@ APART = re.compile(r"\b(?:isolat\w+|sandbox\w*|separate\w*|own|virtuali[sz]ed)\b
 WHOSE = re.compile(r"\b(?:tenants?|customers?|accounts?|process|memory|workloads?|functions?|containers?|virtual machines?|(?:micro)?vms?|jobs?)\b", re.I)
 PATCH = re.compile(r"\b(?:patch\w*|security updates?|security fix\w*)\b", re.I)
 PACE = re.compile(r"\b(?:hours?|days?|weekly|automatic\w*|within|regular\w*|continuous\w*)\b", re.I)
-FREE = re.compile(r"\bfree (?:each|every|per|a) month\b|\bfirst (?:[\d,.]+ )?(?:million|thousand)\b.{0,60}\bfree\b|\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,40}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
+FREE = re.compile(r"\bfree (?:each|every|per|a) month\b|\bfirst (?:[\d,.]+ )?(?:million|thousand)\b.{0,60}\bfree\b|\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,80}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
 
 
 def _overview(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:

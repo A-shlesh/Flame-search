@@ -23,10 +23,10 @@ from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
 from .registers import issuer
-from .search import companion, known_topics, role_topics
+from .search import ROLE_TOPICS, companion, known_topics, role_topics
 from .sources import (
     DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_manual,
-    is_question, names, is_official_page,
+    is_question, names, is_official_page, is_own_site,
 )
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
@@ -1150,10 +1150,13 @@ def order_candidates(
         score += 6 * reading + _product_score(c.hit, context)
         if trust == 0.95 and known_topics(context.role):
             score += 3  # on a named product, a job needs the maker's own word
+            score += _job_score(c.hit, body if c.doc else "", context.role)
         score -= bool(re.search(r"\.(?:md|md\.txt)$", urlsplit(hit.url).path))  # the page itself reads better
         if trust == 0.8:  # the subject that the other results are about
             score += _article_score(hit.title, body, context.query, others)
-        if hit.url in known:
+        if hit.url in known and trust == 0.7:
+            score -= 4  # it only shares the subject's name, so it comes after the article
+        elif hit.url in known:
             score += 8 if c.problem == "timeout" or _is_that_page(body, context.query) else -12
             if c.problem == "timeout" and ENCYCLOPEDIA.search(urlsplit(hit.url).hostname or ""):
                 score += 8  # the encyclopedia itself named this article, so its text can't be missed for long
@@ -1172,6 +1175,27 @@ def order_candidates(
         note = _age_note(hit, context)
         ranked.append((score, RankedHit(_titled(hit, c), trust, _short(why, WHY - len(note)) + note)))
     return _order(ranked, context, outdated, foreign, unread)
+
+
+SIDE_PAGE = re.compile(  # about the product, but not where a job finds its facts
+    r"/category/|/tags?/|/page/\d+|bulletins?\b|\be-?book\b|webinar|whats-new|release-notes|changelog|troubleshoot|throttling"
+    r"|quota-(?:requests?|increase)|(?:request|view|manage)-quotas?|/careers?/|/events?/", re.I)
+JOB_FACTS = (  # what a page must hold for each job, and how often
+    (ROLE_TOPICS[0][0], re.compile(r"[$€£]\s?\d|\bfree\b.{0,60}\bmonth|\bfirst [\d,.]+ .{0,60}\bfree\b", re.I), 2),
+    (ROLE_TOPICS[1][0], re.compile(r"\b\d[\d,.]*\s?(?:[KMGTP]i?B|v?CPUs?|seconds?|minutes?|hours?|days?|per (?:second|minute|account|region)|requests|connections)\b"), 4),
+    (ROLE_TOPICS[2][0], re.compile(r"\bencrypt\w*|\bisolat\w*|\bsandbox\w*|\baccess control|\bleast[- ]privilege", re.I), 3),
+)
+
+
+def _job_score(hit: Hit, body: str, role: str | None) -> float:
+    """Whether a maker's page holds the kind of fact this job needs: prices, limits or safeguards."""
+    score = -5.0 * bool(SIDE_PAGE.search(f"{urlsplit(hit.url).path} {hit.title}"))
+    jobs = set(re.findall(r"\w+", (role or "").lower()))
+    needs = next(((facts, least) for words, facts, least in JOB_FACTS if words & jobs), None)
+    if body and needs:
+        found = len({match.group().lower() for match in needs[0].finditer(body[:MAX_READ])})
+        score += 2.0 if found >= needs[1] else -4.0 * (found == 0)
+    return score
 
 
 def _fact_score(hit: Hit, query: str, body: str = "") -> int:
@@ -1237,7 +1261,13 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
         return 0.8, "Encyclopedia article."
     if hit.url in {known.url for known in certain_pages(query)}:
+        if not host.endswith((".gov", ".edu", ".gov.uk")) and is_own_site(hit.url, query):
+            if re.search(r"\bofficial (?:web)?\s?site\b", f"{hit.title} {body[:3000]}", re.I):
+                return 0.95, "The subject's own site, by its own words."
+            return 0.7, "A site named after the subject. Whether it is official is not confirmed."
         return 0.95, "The source itself, at its public address."
+    if host.endswith(".cn") and not re.search(r"\bchina|\bchinese", query, re.I):
+        return 0.5, "A regional copy of the maker's site."
     if host.endswith((".gov", ".gov.uk")) or _is_publisher(brand, query) or _short_names(query) & set(labels[:-1]):
         return 0.95, "Official: from a government or the publisher named in the search."
     capitals = {word.lower() for name in names(query) for word in name.split()}
