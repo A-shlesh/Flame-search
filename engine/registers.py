@@ -399,11 +399,12 @@ CASE = re.compile(
 )
 COURT = re.compile(
     r"\bthe court['’]s (?:opinion|decision|ruling|judgment)\b|\b(?:majority|dissenting|concurring) opinion\b"
-    r"|\bdissent(?:s|ed)?\b|\bopinion of the court\b|\bwrote the (?:majority|dissent|opinion)\b|\bsupreme court\b|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bjustice [A-Z]", re.I
+    r"|\bdissent(?:s|ed)?\b|\bopinion of the court\b|\bwrote the (?:majority|dissent|opinion)\b|\bsupreme court\b"
+    r"|\bthe court\b.*\b(?:affirm|reverse|vacate|remand)\b|\bdocket(?:ed)?\b|\bpetition\b|\bcertiorari\b|\bjustice [A-Z]", re.I
 )
 STEPS = re.compile(  # what the court's list of steps in a case tells, and the opinion doesn't
     r"\bdocket(?:ed)?\b(?! (?:no\b|number))|\bpetition\b|\bjudgment issued\b|\bissued? (?:the|its) judgment\b|\bappeals court\b|\blower court\b"
-    r"|\btook (?:no )?part\b|\bdissented\b|\bargued\b|\bdecided? the (?:case|merits)\b"
+    r"|\btook (?:no )?part\b|\bdissented\b|\bargued\b|\b(?:affirm|reverse|vacate|remand)\b|\bdecided? the (?:case|merits)\b"
     r"|\bwrote the (?:court['’]s |majority |main |lead )?(?:opinion|dissent|majority)\b", re.I)
 REASONS = re.compile(r"\b(?:why|h[eo]ld|holding|reason\w*|rules?|ruled|say|said|says|argue|standard|test|mean\w*|explain\w*)\b", re.I)
 WARM_TERMS = 4  # terms whose lists are read when the server starts
