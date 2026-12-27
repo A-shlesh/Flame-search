@@ -256,13 +256,6 @@ These are plans, not built yet:
 - A claim checker that understands the same fact in different words
 - Scanned PDFs, and safety patterns beyond English
 
-## Team
+## How we used Produck
 
-| Who | Main part |
-| --- | --- |
-| [Ashlesh Shetty](https://github.com/A-shlesh) | Server, page reading, PDFs and charts |
-| [Pavana A G](https://github.com/agpavan9-afk) | Fetching, browser, logins, dashboard, website |
-| [Chaitanya G](https://github.com/Chaitanya-G41) | Search and ranking |
-| [Saloni Singh](https://github.com/salonisingh-5) | Safety and claim checking |
-
-[PRODUCK.md](PRODUCK.md) shows how we used Produck, and [TEAM_PLAN.md](TEAM_PLAN.md) how we split the work.
+[PRODUCK.md](PRODUCK.md) shows each time we used Produck, what it found and what we changed.
