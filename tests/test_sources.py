@@ -371,7 +371,7 @@ def test_company_is_found_in_a_full_question(query, name):
 def test_only_the_encyclopedia_is_told_which_project_asks():
     _, seen = run(Web(), "Fern Bridge history", "newest Fern release as of March 1 2025", reply=wiki(BRIDGE))
     for request in seen:
-        assert ("github.com" in request.headers["User-Agent"]) == request.url.host.endswith("wikipedia.org")
+        assert ("github.com" in request.headers["User-Agent"]) == request.url.host.endswith(("wikipedia.org", "wikidata.org"))
 
 
 def test_a_company_without_a_page_of_its_own_is_noticed():

@@ -34,8 +34,8 @@ WIKI_AGENT = "AgentSearch/0.1 (https://github.com/A-shlesh/hack-the-flame)"  # i
 
 
 async def _say_who(request: httpx.Request) -> None:
-    """Only the encyclopedia is told which project is asking."""
-    if request.url.host.endswith(".wikipedia.org"):
+    """Only the encyclopedia and its data are told which project is asking."""
+    if request.url.host.endswith((".wikipedia.org", ".wikidata.org")):
         request.headers["User-Agent"] = WIKI_AGENT
 HEDGE_S = 1.5  # how long a free source has before the paid search starts as well
 EXTRA_S = 3.6  # how long a paid search's results may wait for a free source
