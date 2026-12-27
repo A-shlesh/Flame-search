@@ -422,3 +422,11 @@ def test_series_start_with_their_first_stable_version():
     claims = [claim("5.7", "2031-11-22"), claim("5.7.2", "2032-01-08"), claim("5.8 beta", "2032-01-29"), claim("5.8.0", "2032-02-28"), claim("6", "2033-00-00")]
     assert {item["name"]: item["releaseDate"] for item in _series(claims, False)} == {"5.7": "2031-11-22", "5.8": "2032-02-28"}
     assert _series([claim("6.0.0", "2033-01-02"), claim("6.1", "2033-03-02")], True) == ({"name": "6", "releaseDate": "2033-01-02"},)
+
+
+def test_a_releases_own_page_is_known_at_each_of_its_addresses():
+    from engine import sources
+    sources._official["fern 4.2"] = {"https://docs.fern.test/en/4.2/releases/4.2/"}
+    assert sources.is_official_page("https://docs.fern.test/en/stable/releases/4.2", "fern 4.2")
+    assert not sources.is_official_page("https://docs.fern.test/en/4.2/releases/5.0/", "fern 4.2")
+    assert not sources.is_official_page("https://mirror.test/en/4.2/releases/4.2/", "fern 4.2")

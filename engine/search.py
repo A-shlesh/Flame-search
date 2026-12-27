@@ -245,7 +245,7 @@ def _clean(hits: list[Hit], base_url: str) -> list[Hit]:
 
 ROLE_TOPICS = (
     ({"finance", "financial", "accountant", "procurement"}, ("cost pricing billing",)),
-    ({"engineer", "engineering", "developer"}, ("API limits quotas", "quotas maximum size reference")),
+    ({"engineer", "engineering", "developer"}, ("API limits quotas", "quotas reference")),
     ({"security", "auditor", "cybersecurity"}, ("security overview isolation patching",)),
 )
 

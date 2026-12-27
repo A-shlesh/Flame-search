@@ -892,9 +892,13 @@ def copied(url: str, slice_id: str) -> str:
 _official: OrderedDict[str, set[str]] = OrderedDict()  # the release's own pages, by question
 
 
-def official_pages(query: str) -> set[str]:
-    """The asked release's own pages, which are right even if they open slowly."""
-    return _official.get(query, set())
+def is_official_page(url: str, query: str) -> bool:
+    """True for the asked release's own page, at any address of it: it is right even if it opens slowly."""
+    def place(address: str) -> tuple:
+        parts = urlsplit(address)
+        return parts.hostname, [step for step in parts.path.split("/") if step][-2:]
+
+    return any(place(url) == place(own) for own in _official.get(query, ()))
 
 
 def certain_pages(query: str) -> tuple[Hit, ...]:

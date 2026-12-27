@@ -26,7 +26,7 @@ from .registers import issuer
 from .search import companion, known_topics, role_topics
 from .sources import (
     DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_manual,
-    is_question, names, official_pages,
+    is_question, names, is_official_page,
 )
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
@@ -560,7 +560,10 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
             dated = 3 * any(day and _near(day, release.day) for day in days)
             return 5 + own + dated + stated + bool(news) + 3 * _names_version(last, release.version)
         if release.day and release.day in {_stamp(text) for text in FULL_DATE.findall(body)} and _names_version(body, release.version):
-            return 6 + 4 * (f".{host}".endswith(f".{release.site}") if release.site else _evidence(hit, "", query)[0] == 0.95)
+            if re.search(r"\b(?:roadmap|schedule|calendar|milestones?)\b", f"{hit.title} {hit.url}", re.I):
+                return 0  # a plan, not the release
+            # It says the day, but the release's own page says more, even if that opens slowly.
+            return 3 + 3 * (f".{host}".endswith(f".{release.site}") if release.site else _evidence(hit, "", query)[0] == 0.95)
         if _title_version(hit, False):
             return -4
     if _preview(hit, query) or re.search(r"\bdraft\b", f"{hit.title} {hit.url}", re.I):
@@ -1157,7 +1160,7 @@ def order_candidates(
         score += role_score(c.hit, context) + min(len(terms), 3) * 0.22
         if not c.doc:
             unread.add(hit.url)
-            score -= 1 if hit.url in known or hit.url in official_pages(context.query) or _is_named_source(hit, trust, context.query) else 5
+            score -= 1 if hit.url in known or is_official_page(hit.url, context.query) or _is_named_source(hit, trust, context.query) else 5
         if "outdated" in warnings or (c.doc and OLD.search(c.doc.title)):
             outdated.add(hit.url)
         score += _fact_score(hit, context.query, body)
@@ -1430,7 +1433,7 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
         if item is not first and _version_score(item.hit, query) < min(0, _version_score(first.hit, query)):
             continue  # a manual of another version
         slow = c.problem == "timeout" and (  # a page that surely answers is worth the wait
-            item.hit.url in known or item.hit.url in official_pages(query) or release and _is_release_page(item.hit, release.version))
+            item.hit.url in known or is_official_page(item.hit.url, query) or release and _is_release_page(item.hit, release.version))
         if item is not first and (item.trust <= 0.2 or not (c.doc or slow) or _translated(item.hit, body, query)):
             continue
         address, words = _edition_free(item.hit.url), _shingles(body)

@@ -13,6 +13,7 @@ import traceback
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any, Literal
@@ -248,7 +249,12 @@ def create_app(
             page = await download(url, left)
         else:
             page = await fetcher.fetch(url, account, left)
-        if page.status in (403, 429, 451, 503):
+        if page.status == 429 and deadline - time.monotonic() > 2 * PAUSE_S:  # asked too often: once more, later
+            await asyncio.sleep(PAUSE_S)
+            page = await fetcher.fetch(url, account, deadline - time.monotonic())
+        if page.status == 429:
+            raise EngineError("blocked", BUSY_SITE)
+        if page.status in (403, 451, 503):
             raise EngineError("blocked", f"The site refused the request (HTTP {page.status}).")
         if page.status >= 400 and page.status not in (401, 404, 410):
             raise EngineError("internal", f"The site answered HTTP {page.status}.")
@@ -275,6 +281,8 @@ def create_app(
         except EngineError as exc:
             if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
                 problem = "timeout"
+            elif exc.message == BUSY_SITE and sources.is_official_page(hit.url, context_query.get()):
+                problem = "timeout"  # the release's own page: right, only not now
             elif exc.code in ("blocked", "not_found"):
                 problem = exc.code
         except Exception as exc:
@@ -286,6 +294,7 @@ def create_app(
         age = call.freshness.max_age_days if call.freshness else None
         account = call.login() if call.source else None  # only ever for the site it came with
         context = QueryContext(call.query, call.role, age, private=account is not None)
+        context_query.set(call.query)
         async def lookup(query: str) -> list[Hit]:
             if call.source:
                 return await search.site_search(fetcher, call.source.search_url, query, account)
@@ -458,6 +467,9 @@ def create_app(
 
 PDF_ADDRESS = re.compile(r"\.pdf(?:$|[?#])|/pdf/", re.I)
 SLOW_COPY = "The page could not be opened. This is the web search's own copy of a passage."
+PAUSE_S = 1.2
+BUSY_SITE = "The site refused the request (HTTP 429)."
+context_query: ContextVar[str] = ContextVar("query", default="")  # what /find is looking for
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
 
 

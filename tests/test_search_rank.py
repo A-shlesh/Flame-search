@@ -817,3 +817,19 @@ def test_the_releases_own_page_is_kept_when_it_opens_slowly():
     sources._official[query] = {own.url}
     found = order_candidates([Candidate(mirror, doc), Candidate(own, None, problem="timeout")], QueryContext(query))
     assert own.url in [item.hit.url for item in found]
+
+
+def test_the_release_notes_come_before_the_plan_of_the_release():
+    from engine import sources
+    from engine.models import Candidate
+    from engine.rank import order_candidates
+    query = "Fern previous to latest LTS series as of December 31, 2025 official release notes original release date"
+    sources._asked[query] = sources.Release("Fern", "4.2", "2023-04-03", "fern.test")
+    notes, plan = Hit("https://docs.fern.test/en/4.2/releases/4.2/", "Fern 4.2 release notes"), Hit("https://www.fern.test/download/4.2/roadmap/", "Fern 4.2 roadmap")
+    sources._official[query] = {notes.url}
+    body = "Schedule. January 17, 2023: Fern 4.2 alpha. April 3, 2023: Fern 4.2 final. " * 4
+    doc = lambda hit, text: Document(hit.url, 200, hit.title, None, (Slice("s-1", "section", hit.title, (hit.title,), text),))
+    slow = [Candidate(plan, doc(plan, body)), Candidate(notes, None, problem="timeout")]
+    read = [Candidate(plan, doc(plan, body)), Candidate(notes, doc(notes, "April 3, 2023. Welcome to Fern 4.2! These release notes cover the new features. " * 4))]
+    for pages in (slow, read):
+        assert order_candidates(pages, QueryContext(query))[0].hit.url == notes.url
