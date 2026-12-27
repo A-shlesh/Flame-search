@@ -393,6 +393,19 @@ def test_an_event_keeps_the_day_on_the_line_above(reader):
     assert "Jun 28 2024" in opened
 
 
+def test_the_passage_the_web_search_found_is_added_to_the_first_section(reader):
+    from engine.sections import best_lines, with_told
+    page = site("Fern Tower", f"<h1>Fern Tower</h1><p>{LONG * 9}</p><h2>Works</h2><p>The tower cost 4,120 crowns to build in Dorn harbour. {LONG}</p>")
+    slices = tidy(page).slices
+    told = "The tower cost 4,120 crowns to build in Dorn harbour."
+    first = with_told([slices[0]], slices, told, "Fern Tower cost")[0]
+    assert "4,120 crowns" in first.text and find(page, first.slice_id) == first
+    copy = Slice("w-1", "section", "Passage", ("Passage",), "It has 77 steps in all.")
+    assert "77 steps" in with_told([slices[0]], slices, copy.text, "Fern Tower steps", copy)[0].text
+    long = " ".join(f"Room {n} has a window over the harbour." for n in range(80)) + " The bell weighs 900 kg."
+    assert "900 kg" in best_lines(long, "how much does the bell weigh") and len(best_lines(long, "bell weigh")) <= 1100
+
+
 # --- the model ---
 
 

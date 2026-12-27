@@ -757,3 +757,11 @@ def test_a_page_that_surely_answers_is_kept_when_it_opens_slowly():
     sources._keep(query, [sure])
     found = order_candidates([Candidate(other, doc), Candidate(sure, None, problem="timeout")], QueryContext(query))
     assert found[0].hit.url == sure.url
+
+
+def test_the_best_result_of_the_web_search_is_the_third_one():
+    from engine.rank import RankedHit, with_told
+    ranked = [RankedHit(Hit(f"https://{name}.test/", name), 0.5, "") for name in "abcd"]
+    told = Hit("https://e.test/", "E", "The bell weighs 900 kg.")
+    assert [item.hit.title for item in with_told(ranked, [told], "How much does the bell weigh?")] == ["a", "b", "E"]
+    assert with_told(ranked, [ranked[1].hit], "How much does the bell weigh?") == ranked
