@@ -87,8 +87,8 @@ Flame Search has an [MCP](https://modelcontextprotocol.io) server, so an agent c
 **2. Add it to your agent.** Run one of these from the repository root:
 
 ```bash
-claude mcp add --transport stdio agent-search -- "$PWD/.venv/bin/python" -m engine.mcp_server
-codex mcp add agent-search -- "$PWD/.venv/bin/python" -m engine.mcp_server
+claude mcp add --transport stdio agent-search -- env PYTHONPATH="$PWD" "$PWD/.venv/bin/python" -m engine.mcp_server
+codex mcp add agent-search -- env PYTHONPATH="$PWD" "$PWD/.venv/bin/python" -m engine.mcp_server
 ```
 
 <details>
@@ -116,6 +116,15 @@ Use agent-search to find the minimum bytes per cookie in RFC 6265. Show the sour
 | `inspect` | List the sections of a page, best first |
 | `open` | Read one section |
 | `verify` | Check a claim against a page |
+
+**If it doesn't work:**
+
+| What you see | What to do |
+| --- | --- |
+| Connected, but a tool says `All connection attempts failed` | The engine isn't running. Do step 1 and leave it open |
+| `Failed to connect` | Check that `.venv` exists in this folder and the packages are installed |
+| Claude Code doesn't list `agent-search` | It is added for one folder. Open Claude Code in the folder where you ran the command |
+| `No such slice` or a 404 from `open` | Use a `slice_id` from a new `inspect` of the same page |
 
 The MCP server always talks to port 8787. Any other program can call the same HTTP endpoints directly.
 
