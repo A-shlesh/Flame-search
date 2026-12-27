@@ -762,7 +762,7 @@ _certain: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()
 _passages: OrderedDict[tuple[str, str], str] = OrderedDict()  # (page, question): what the web search found there
 
 
-EXTRAS = re.compile(r"^(?:hl|utm_\w+|ref|reqsrc|featured_on|fbclid|gclid)=", re.I)  # language and advertising
+EXTRAS = re.compile(r"^(?:hl|utm_\w+|ref|reqsrc|featured_on|fbclid|gclid|wt\.mc_id|source|sc_channel|trk)=", re.I)  # language and advertising
 
 
 def _without_extras(url: str) -> str:

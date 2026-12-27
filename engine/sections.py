@@ -434,7 +434,43 @@ def _release_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
     return cut
 
 
+RELEASED = re.compile(rf"^(?:release date|released(?: on)?|date of release|publication date)\s*:?\s*{DATE}", re.I)
+
+
+def _release_line(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """On the notes of one release: the line that gives its day."""
+    if not (NEWEST.search(query) or re.search(r"\breleased?\b", query, re.I)):
+        return []
+    for item in slices[:TOP]:
+        lines = item.text.split("\n")
+        for number, line in enumerate(lines):
+            if len(line) < DATED_LINE and RELEASED.search(line):
+                return [item if len(item.text) <= SMALL_SECTION else _part(item, lines, range(number, min(number + 2, len(lines))))]
+    return []
+
+
 # --- court cases ---
+
+CITED = re.compile(r"\b\d+ (?:U\.? ?S\.?|F\.(?: ?\dd| ?\dth| ?Supp\.)|S\. ?Ct\.)[^(]{0,40}\([^)]*\d{4}\)", re.I)
+
+
+def _key_sentence(first: Slice, slices: Sequence[Slice], query: str) -> Slice:
+    """The part of an opinion shown first, with the sentence closest to what is asked about the case."""
+    cited = CITED.search(query)
+    asked = query[cited.end() :].strip() if cited else ""
+    if len(asked.split()) < 4 or first.kind != "section":
+        return first
+    places = [
+        (item, line, number, sentence) for item in slices if item.kind == "section" and not item.minor
+        for line, text in enumerate(item.text.split("\n")) for number, sentence in enumerate(_sentences(text))
+        if 40 < len(sentence) <= LONG_LINE
+    ]
+    scores = line_scores([sentence for *_, sentence in places], asked) if places else []
+    best = sorted(range(len(places)), key=lambda n: -scores[n])[:2]
+    parts = [_part_of_line(*places[n][:3], places[n][2]) for n in best if places[n][3] not in first.text]
+    return together([first, *parts[: MOST_PARTS - first.slice_id.count("+") - 1]]) if parts else first
+
+
 
 DECISIVE = re.compile(  # the steps of a case that matter, not the briefs and motions
     r"Petitions?\b.* filed\b|Petitions? (?:GRANTED|DENIED)|Argued\.|Judgment\b|Adjudged\b|Writs? of certiorari\b"
@@ -726,12 +762,13 @@ LIMITS = {  # the limits a program meets first
     "time": re.compile(r"\btime-?outs?\b|\bduration\b|\bmaximum time\b|\bcpu time\b", re.I),
     "processor": re.compile(r"\bv?cpus?\b(?! time)", re.I),
     "concurrency": re.compile(r"\bconcurren", re.I),
+    "size": re.compile(r"\b(?:item|message|payload|object|record|document) size\b", re.I),
 }
 APART = re.compile(r"\b(?:isolat\w+|sandbox\w*|separate\w*|own|virtuali[sz]ed)\b", re.I)
 WHOSE = re.compile(r"\b(?:tenants?|customers?|accounts?|process|memory|workloads?|functions?|containers?|virtual machines?|(?:micro)?vms?|jobs?)\b", re.I)
 PATCH = re.compile(r"\b(?:patch\w*|security updates?|security fix\w*)\b", re.I)
 PACE = re.compile(r"\b(?:hours?|days?|weekly|automatic\w*|within|regular\w*|continuous\w*)\b", re.I)
-FREE = re.compile(r"\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,40}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
+FREE = re.compile(r"\bfree (?:each|every|per|a) month\b|\bfirst (?:[\d,.]+ )?(?:million|thousand)\b.{0,60}\bfree\b|\bfree\b.{0,60}\bper month\b|\bfirst [\d,.]+ .{0,40}\bfree\b|\bfree tier (?:includes|provides)\b", re.I)
 
 
 def _overview(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
@@ -823,7 +860,7 @@ def _prices(slices: Sequence[Slice]) -> list[Slice]:
         size += len(part.text)
         if size <= LONGEST:
             found.append(part)
-    return found if prices or any(EACH.search(part.text) for part in free) else []
+    return found
 
 
 def _limits(slices: Sequence[Slice]) -> list[Slice]:
@@ -890,6 +927,10 @@ def _with_subject(sentences: list[str], number: int) -> int:
     return start
 
 
+ENCRYPTED = re.compile(r"\bencrypt\w*\b", re.I)
+AT_REST = re.compile(r"\b(?:at rest|by default|server-side|owned key)\b", re.I)
+
+
 def _security(slices: Sequence[Slice], topics=((APART, WHOSE), (PATCH, PACE), (OWN_KEY, ENCRYPTS))) -> list[Slice]:
     """How customers are kept apart, how fast fixes are applied, and whose keys encrypt the data."""
     found = []
@@ -908,6 +949,9 @@ def _security(slices: Sequence[Slice], topics=((APART, WHOSE), (PATCH, PACE), (O
         if places:
             _, item, line, start, number, end = max(places, key=lambda place: place[0])
             found.append(_part_of_line(item, line, start, number if start < number else min(number + 1, end)))
+    if not found or topics[-1][0] is OWN_KEY and not any(OWN_KEY.search(part.text) for part in found):
+        if topics[-1][0] is not ENCRYPTED:  # nobody's own key: then how the data is encrypted at all
+            found += _security(slices, ((ENCRYPTED, AT_REST),))
     return found
 
 
@@ -937,6 +981,7 @@ def outline(
     first = (
         _case_steps(slices)
         or _release_slices(slices, query)
+        or _release_line(slices, query)
         or _definition(slices, query)
         or _overview(slices, query, page_title)
         or _facts(slices, query, page_title)
@@ -955,6 +1000,8 @@ def outline(
             first.append(focus(found.item, query, tokens, found.part))
     if first and not special and first[0].kind == "section":
         first[0] = _with_next_best(first[0], ranked, query, tokens)
+    if first:
+        first[0] = _key_sentence(first[0], slices, query)
     if first and PRICE.search(first[0].text) and figures_score(first[0], query, page_title):
         first[0] = _with_base_price(first[0], ranked, query, tokens)
     return first

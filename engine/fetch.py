@@ -320,7 +320,7 @@ def _inspect(page):
     if not 200 <= page.status < 300 or page.content_type not in ("text/html", "application/xhtml+xml"):
         return page, None
     tree = LexborHTMLParser(page.text)
-    visible = tree.clone()
+    visible = LexborHTMLParser(page.text)  # clone() fails on some pages
     visible.strip_tags(["script", "style", "template"])
     text = " ".join(visible.body.text(separator=" ").split()) if visible.body else ""
     heading = tree.css_first("h1") or tree.css_first("title")

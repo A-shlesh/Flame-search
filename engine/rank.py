@@ -1142,6 +1142,8 @@ def order_candidates(
         score = match / best + trust + _priority(c.hit, context, trust)
         score += {0.9: 1.5, 0.8: 2.5, 0.3: -1.5}.get(trust, 0)  # first-hand tests, reference works, paid lists
         score += 6 * reading + _product_score(c.hit, context)
+        if trust == 0.95 and known_topics(context.role):
+            score += 3  # on a named product, a job needs the maker's own word
         score -= bool(re.search(r"\.(?:md|md\.txt)$", urlsplit(hit.url).path))  # the page itself reads better
         if trust == 0.8:  # the subject that the other results are about
             score += _article_score(hit.title, body, context.query, others)
@@ -1224,6 +1226,8 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     brand = labels[-3] if len(labels) >= 3 and labels[-2] in {"co", "com", "org"} else labels[-2] if len(labels) >= 2 else ""
     if set(labels[:-2]) & {"community", "forum", "forums", "discuss", "builder", "groups", "lists", "ml"}:
         return 0.55, "Community discussion on the publisher’s site."
+    if re.search(r"/(?:answers|questions|discussions|forums?|community|qna)/", urlsplit(hit.url).path, re.I):
+        return 0.5, "Questions and answers by users."
     if ENCYCLOPEDIA.search(host) and is_encyclopedic(query):
         return 0.8, "Encyclopedia article."
     if hit.url in {known.url for known in certain_pages(query)}:
@@ -1233,6 +1237,9 @@ def _evidence(hit: Hit, body: str, query: str) -> tuple[float, str]:
     capitals = {word.lower() for name in names(query) for word in name.split()}
     if len(labels) == 3 and labels[0] in capitals and labels[1] not in HOSTING:
         return 0.95, "The product's own site."
+    folders = set(re.split(r"[/-]", urlsplit(hit.url).path.lower()))
+    if labels[0] in {"docs", "learn", "developer", "developers", "documentation"} and labels[-2] not in HOSTING and folders & capitals:
+        return 0.95, "The maker's own documentation."
     listed = bool(LISTING.search(hit.title))
     paid = bool(COMMISSION.search(f"{hit.title} {hit.snippet} {body}"))
     if TOP_LIST.search(hit.title) or (paid and (listed or re.search(r"\bguide\b", hit.title, re.I))):
