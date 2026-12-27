@@ -221,6 +221,19 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
+    arriving: dict[str, asyncio.Task] = {}  # large files on their way
+
+    async def download(url: str, seconds: float) -> FetchedPage:
+        """A file that goes on arriving when /find stops waiting, so that /inspect needn't start again."""
+        if url not in arriving:
+            task = arriving[url] = asyncio.create_task(fetcher.fetch(url, None, settings.time_budget_s))
+            task.add_done_callback(lambda done: (arriving.pop(url, None), done.cancelled() or done.exception()))
+        try:
+            async with asyncio.timeout(seconds):
+                return await asyncio.shield(arriving[url])
+        except TimeoutError as exc:
+            raise EngineError("internal", "The page took too long to respond.") from exc
+
     async def load(
         url: str, account: Account | None, seconds: float | None = None, slice_id: str = ""
     ) -> tuple[Document, tuple[Warning, ...]]:
@@ -230,7 +243,11 @@ def create_app(
         """
         seconds = settings.time_budget_s if seconds is None else seconds
         deadline = time.monotonic() + seconds - min(1.5, seconds / 6)  # time left to reply
-        page = await fetcher.fetch(url, account, deadline - time.monotonic())
+        left = deadline - time.monotonic()
+        if not account and PDF_ADDRESS.search(url):
+            page = await download(url, left)
+        else:
+            page = await fetcher.fetch(url, account, left)
         if page.status in (403, 429, 451, 503):
             raise EngineError("blocked", f"The site refused the request (HTTP {page.status}).")
         if page.status >= 400 and page.status not in (401, 404, 410):
@@ -245,27 +262,12 @@ def create_app(
             pages[page] = result
         return result
 
-    loading: dict[str, asyncio.Task] = {}  # pages on their way, shared by /find and /inspect
-
-    def start(url: str) -> asyncio.Task:
-        """Load a page without an account, or join the load that is already running."""
-        if url not in loading:
-            task = loading[url] = asyncio.create_task(load(url, None))
-            task.add_done_callback(lambda done: (loading.pop(url, None), done.cancelled() or done.exception()))
-        return loading[url]
-
     async def open_hit(hit: Hit, account: Account | None, seconds: float) -> Candidate:
         """Open one search result. Never raises: a page that fails is reported as such."""
         doc, warnings, problem = None, (), ""
         try:
-            if account or not PDF_ADDRESS.search(hit.url):
-                async with asyncio.timeout(seconds):
-                    doc, warnings = await load(hit.url, account, seconds)
-            else:  # a large file goes on loading, so that /inspect needn't start again
-                task = start(hit.url)
-                if not (await asyncio.wait([task], timeout=seconds))[0]:
-                    raise TimeoutError
-                doc, warnings = task.result()
+            async with asyncio.timeout(seconds):
+                doc, warnings = await load(hit.url, account, seconds)
             if doc.status in (404, 410):
                 problem = "not_found"
         except TimeoutError:
@@ -330,8 +332,8 @@ def create_app(
             ranked = rank.with_told(ranked, told, call.query)
         shown = {item.hit.url for item in ranked[:3]}
         for hit in hits:
-            if hit.url in loading and hit.url not in shown:
-                loading[hit.url].cancel()
+            if hit.url in arriving and hit.url not in shown:
+                arriving[hit.url].cancel()
         payload = {
             "results": [
                 {
@@ -352,11 +354,7 @@ def create_app(
         told = "" if call.account or settled else sources.passage(call.url, call.query)  # a known page needs no hint
         copy = _copy(call.url, sections.best_lines(told, call.query)) if told else None
         try:
-            if call.url in loading and not call.account:
-                async with asyncio.timeout(COPY_S if copy else None):
-                    doc, warnings = await asyncio.shield(loading[call.url])
-            else:
-                doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
+            doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
         except TimeoutError:
             if not copy:
                 raise
