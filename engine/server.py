@@ -383,7 +383,7 @@ def create_app(
             "warnings": _as_dicts(warnings),
         }
         if len(listed) < len(slices) or any("~" in item.slice_id for item in listed):
-            detail = f"Best parts of {len(slices)} sections. For others, inspect with other words."
+            detail = f"Best of {len(slices)} sections. Inspect again for others."
             payload["warnings"].append(Warning("partial", detail).as_dict())
         return _encode(payload)
 

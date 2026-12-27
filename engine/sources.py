@@ -429,6 +429,9 @@ class Encyclopedia:
 def _titles(query: str) -> list[str]:
     """Names to look for as titles. "Fern Tower Paris" is also tried without its last word."""
     found = [name for name in names(query) if " " in name and not re.fullmatch(r"\d{4} \w+", name)][:2]  # "2020 Census": whose?
+    numbered = [found_[0] for name in names(query) if (found_ := re.search(rf"\b{re.escape(name)} \d{{1,3}}(?![\d.,%]|\w)", query))]
+    if numbered and not re.search(r"\breleases?\b|\bversions?\b", query, re.I):
+        found = [*numbered[:1], *found]  # "Fern 11", one of several of that name
     found += [name.rsplit(" ", 1)[0] for name in found if name.count(" ") > 1]
     if made := re.search(r"\b(?:invent\w*|discover\w*)(?: of)? (?:the |an? )?([a-z]{4,})\b", query):
         found.append(made[1].capitalize())  # "who invented the telephone"
