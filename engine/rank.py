@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 from .extract import parse_date, visible_date
 from .registers import issuer
 from .search import known_topics, role_topics
-from .sources import DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, names
+from .sources import DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_question, names
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
 log = logging.getLogger("engine")
@@ -1365,6 +1365,18 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
         seen.append((address, c.doc.url if c.doc else "", words))
     kept = kept[: _enough(kept, pages, known, context)]
     return [_at_home(item, pages[item.hit.url].doc) for item in kept]
+
+
+def with_told(ranked: list[RankedHit], told: list[Hit], query: str) -> list[RankedHit]:
+    """The web search's result that answers best as the third one, if it was left out. A short lookup
+    that a known page settles needs no second opinion."""
+    extra = told[0] if told else None
+    if not extra or (certain_pages(query) and not is_question(query)):
+        return ranked
+    if any(_edition_free(item.hit.url) == _edition_free(extra.url) for item in ranked[:MOST]):
+        return ranked
+    trust, why = _evidence(extra, extra.snippet, query)
+    return [*ranked[: MOST - 1], RankedHit(extra, trust, why)]
 
 
 def _same_path(one: str, other: str) -> bool:

@@ -87,14 +87,14 @@ def _join_all(slices: list[Slice]) -> list[Slice]:
         return whole + [item for item in slices if item.minor]
     groups: list[list[Slice]] = []
     for item in slices:
-        if groups and _belong_together(groups[-1], item):
+        if groups and _belongtogether(groups[-1], item):
             groups[-1].append(item)
         else:
             groups.append([item])
     return [_join(group) for group in groups]
 
 
-def _belong_together(group: list[Slice], item: Slice) -> bool:
+def _belongtogether(group: list[Slice], item: Slice) -> bool:
     """True if a group or its neighbour is tiny and both stand under the same heading."""
     last = group[-1]
     if last.kind != "section" or item.kind != "section" or last.minor or item.minor:
@@ -193,7 +193,7 @@ def find(doc: Document, slice_id: str) -> Slice | None:
     if "+" in slice_id:
         ids = slice_id.split("+")
         items = [find(doc, part) for part in ids[:MOST_PARTS]]
-        return _together(items) if all(items) and len(items) == len(ids) else None
+        return together(items) if all(items) and len(items) == len(ids) else None
     base, cut, places = slice_id.partition("~")
     # The joined sections come first, then the finer ones that page watch reports.
     slices = (*tidy(doc).slices, *doc.slices)
@@ -431,7 +431,7 @@ def _definition(slices: Sequence[Slice], query: str) -> list[Slice]:
             if rest := _next_term(more, 0):
                 found.append(_part(following, more, range(rest)))
         if sum(len(part.text) for part in found) <= LONGEST:
-            return [_together(found)]
+            return [together(found)]
     return []
 
 
@@ -544,7 +544,7 @@ def _facts(slices: Sequence[Slice], query: str, page_title: str) -> list[Slice]:
                 continue
         if not says.search(text) and (part := _sentence(slices, query, says)):
             found.append(part)
-    return [_together(found[:MOST_PARTS])]
+    return [together(found[:MOST_PARTS])]
 
 
 def _fact_rows(lines: list[str], asked: set[str], is_table: bool) -> list[int]:
@@ -629,7 +629,7 @@ def _by_version(slices: Sequence[Slice], query: str) -> list[Slice]:
         after = int(place.partition(":")[0]) + 1
         if part.text.endswith(":") and after < len(lines) and len(lines[after]) < 200:
             whole.append(_part(slices[order[base]], lines, [after]))  # what it introduces
-    return [_together(whole)] if len(found) > 1 else []
+    return [together(whole)] if len(found) > 1 else []
 
 
 def _without(item: Slice, text: str) -> Slice:
@@ -650,7 +650,7 @@ def _named_section(ranked: Sequence[Scored], slices: Sequence[Slice], query: str
     while following := _following(parts[-1], slices):
         parts.append(following)
     fits = best in parts and sum(len(part.text) for part in parts) <= LONGEST + 300
-    return [_together(parts)] if 1 < len(parts) <= MOST_PARTS and fits else []
+    return [together(parts)] if 1 < len(parts) <= MOST_PARTS and fits else []
 
 
 # --- a product, asked about in general ---
@@ -685,7 +685,7 @@ def _overview(slices: Sequence[Slice], query: str, page_title: str) -> list[Slic
         found = _security(slices)
     else:
         found = _limits(slices) if review else []
-    return [_together(found[:MOST_PARTS])] if found else []
+    return [together(found[:MOST_PARTS])] if found else []
 
 
 def _own_table(table: Slice, slices: Sequence[Slice], query: str) -> list[Slice]:
@@ -888,7 +888,73 @@ def _with_next_best(first: Slice, ranked: Sequence[Scored], query: str, tokens: 
     others = [item for item in others if len(first.text) + len(item.text) <= SHORT_PAIR]
     said, *shared = line_scores([first.text, *(first.text + item.text for item in others)], query)
     best = max(range(len(others)), key=lambda n: shared[n], default=None)
-    return _together([first, others[best]]) if others and shared[best] > said else first
+    return together([first, others[best]]) if others and shared[best] > said else first
+
+
+TOLD_WORDS = 0.75  # part of a line's words that the search engine's passage must hold
+TOLD_MOST = 700  # characters added
+
+
+COPY_MOST = 1000  # characters shown of a passage that only the web search has
+
+
+def best_lines(told: str, query: str) -> str:
+    """The lines of a passage that answer best, each with the ones around it."""
+    lines = [line for text in re.split(r"\n|\[\.\.\.\]", told) for line in ([text.strip()] if "|" in text else _sentences(text.strip())) if line]
+    if sum(map(len, lines)) <= COPY_MOST:
+        return "\n".join(lines)
+    scores, chosen, size = line_scores(lines, query), set(), 0
+    for best in sorted(range(len(lines)), key=lambda n: -scores[n]):
+        for n in (best, best - 1, best + 1):
+            if 0 <= n < len(lines) and n not in chosen and size + len(lines[n]) <= COPY_MOST:
+                chosen.add(n)
+                size += len(lines[n])
+    return "\n".join(lines[n] for n in sorted(chosen))
+
+
+def with_told(
+    listed: list[Slice], slices: Sequence[Slice], told: str, query: str, copy: Slice | None = None
+) -> list[Slice]:
+    """The first slice with the passage of the page for which the web search chose it, if it is missing."""
+    if not listed or not told:
+        return listed
+    is_pdf = bool(re.match(r"[st]-p\d", listed[0].slice_id))  # /open reads it only up to the page of the first ID
+    if is_pdf:
+        slices = ()
+    chunks = [set(tokenize(chunk)) for chunk in re.split(r"\[\.\.\.\]", told)]
+    shown = listed[0].text
+    places: list[tuple[Slice, int, int, str]] = []
+    for item in slices:
+        if is_sidebar(item):
+            continue
+        for line, text in enumerate(item.text.split("\n")):
+            for number, sentence in enumerate(_sentences(text) if item.kind == "section" else [text]):
+                words = set(tokenize(sentence))
+                if len(words) > 3 and sentence not in shown and len(sentence) <= LONG_LINE and any(
+                    len(words & chunk) >= TOLD_WORDS * len(words) for chunk in chunks
+                ):
+                    places.append((item, line, number, sentence))
+    scores = line_scores([sentence for *_, sentence in places], query) if places else []
+    chosen, size = [], 0
+    for n in sorted(range(len(places)), key=lambda n: -scores[n]):
+        size += len(places[n][3])
+        if scores[n] <= 0 or size > TOLD_MOST or len(chosen) >= 3:
+            break
+        chosen.append(n)
+    parts = [
+        _part_of_line(item, line, number, number) if item.kind == "section" else _part(item, item.text.split("\n"), {0, line})
+        for item, line, number, _ in (places[n] for n in sorted(chosen))
+    ]
+    if copy:  # what the web search says and neither the first slice nor these lines do
+        said = " ".join([shown, *(part.text for part in parts)])
+        lines = copy.text.split("\n")
+        ranks = line_scores(lines, query)
+        top = [lines[n] for n in sorted(range(len(lines)), key=lambda n: -ranks[n])[:3]]
+        numbers = {number for line in top for number in re.findall(r"\d[\d,.]*\d|\d", line)}
+        words = set(tokenize(copy.text))
+        if any(number not in said for number in numbers) or len(words & set(tokenize(said))) < TOLD_WORDS * len(words):
+            parts = [copy]
+    return [together([listed[0], *parts]), *listed[1:]] if parts else listed
 
 
 def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens: int) -> Slice:
@@ -899,7 +965,7 @@ def _with_base_price(table: Slice, ranked: Sequence[Scored], query: str, tokens:
         if found.item.kind == "section" and BASE_PRICE.search(found.part):
             text = focus(found.item, query, max(tokens, LONG_PAGE + 1), found.part)
             if BASE_PRICE.search(text.text) and len(text.text) <= SMALL_SECTION:
-                return _together([text, table])
+                return together([text, table])
     return table
 
 
@@ -914,7 +980,7 @@ def _figures(table: Slice, query: str, tokens: int) -> Slice:
     return focus(table, query, tokens)
 
 
-def _together(items: list[Slice]) -> Slice:
+def together(items: list[Slice]) -> Slice:
     """Several slices opened as one. The ID names them all."""
     if len(items) == 1:
         return items[0]

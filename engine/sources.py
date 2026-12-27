@@ -10,6 +10,7 @@ Only the query's words are sent out. The engine still opens and checks every pag
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import inspect
 import re
@@ -670,6 +671,59 @@ DATA = re.compile(r"/api/|/w/(?:api|index)\.php|/llms(?:-full)?\.txt|\.jsonl?(?:
 _certain: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()
 
 
+_passages: OrderedDict[tuple[str, str], str] = OrderedDict()  # (page, question): what the web search found there
+
+
+def _page(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{(parts.hostname or '').removeprefix('www.')}{parts.path.rstrip('/')}?{parts.query}"
+
+
+_told: OrderedDict[str, tuple[Hit, ...]] = OrderedDict()  # what the web search answered, in its own order
+_copies: OrderedDict[tuple[str, str], str] = OrderedDict()  # (page, ID): a passage shown from the web search
+
+
+def _remember(query: str, hits: Sequence[Hit]) -> None:
+    _told.setdefault(query, tuple(hits))  # the first search, not one kept to a site
+    for hit in hits:
+        _passages.setdefault((_page(hit.url), query), hit.snippet)
+    for kept, most in ((_passages, 5000), (_told, 500)):
+        while len(kept) > most:
+            kept.popitem(last=False)
+
+
+def passage(url: str, query: str) -> str:
+    """The passage for which the web search gave this page to this question, or ""."""
+    return _passages.get((_page(url), query), "")
+
+
+CHATTER = re.compile(
+    r"(?:^|\.)(?:youtube|facebook|instagram|tiktok|threads|linkedin|reddit|quora|scribd|pinterest|x|twitter)\.(?:com|net)$")
+
+
+def is_question(query: str) -> bool:
+    """True for a full question or request, not for a few search words."""
+    return "?" in query or bool(re.match(r"(?:who|what|which|when|where|how|did|does|do|is|are|was|were|can|give|find|name)\b", query, re.I))
+
+
+def told(query: str) -> list[Hit]:
+    """The web search's own first results, without posts and videos."""
+    return [hit for hit in _told.get(query, ()) if hit.snippet and not CHATTER.search(urlsplit(hit.url).hostname or "")][:6]
+
+
+def keep_copy(url: str, text: str) -> str:
+    """Remember a passage shown for a page, so that /open finds it again. Returns its ID."""
+    slice_id = "w-" + hashlib.sha256(text.encode()).hexdigest()[:10]
+    _copies[_page(url), slice_id] = text
+    while len(_copies) > 5000:
+        _copies.popitem(last=False)
+    return slice_id
+
+
+def copied(url: str, slice_id: str) -> str:
+    return _copies.get((_page(url), slice_id), "")
+
+
 def certain_pages(query: str) -> tuple[Hit, ...]:
     """Pages the query surely means, by address or found in a register by an earlier search."""
     return _certain.get(query) or known_pages(query)
@@ -726,10 +780,11 @@ class WithSources:
                 if BIRTH.search(query) and (prize := await self._registers.prize_page(sure[0].url)):
                     return _keep(query, [*sure[:1], prize])
                 publishers = named_publishers(query)
+                full = is_question(query)
                 named = (  # a thing that may have a site of its own: not a person's birth, nor a season's table
                     ENCYCLOPEDIA_HOST in sure[0].url and any(" " in name for name in names(query))
                     and not BIRTH.search(query) and not seasons(query))
-                if publishers or named:
+                if publishers or named or full:
                     found, _ = await (web or self._web(query, limit, max_age_days))  # its own page belongs next to the article
                     own = [hit for hit in found if _is_from(hit.url, publishers) or named and is_own_site(hit.url, query, hit.title)]
                     if re.search(r"\b(?:year|when|date)\b", query, re.I):
@@ -737,8 +792,9 @@ class WithSources:
                     if BIRTH.search(query):  # a page on the thing may not say when its namesake was born
                         own = [hit for hit in own if _dates_event(hit, query)]
                     own = {urlsplit(hit.url).hostname: hit for hit in reversed(own)}  # the best one of each site
-                    own = list(reversed(own.values()))
-                    return _keep(query, [*sure, *own[:2]])
+                    own = list(reversed(own.values()))[:1 if full else 2]
+                    kept = [*sure[: 2 if full else 3], *own]
+                    return _keep(query, list({hit.url: hit for hit in kept}.values()))
                 return _keep(query, sure) and articles
             found, failure = await web
             if found and (company := absent_company(query, found)):
@@ -814,6 +870,7 @@ class WithSources:
             found = await web.search(query, limit, age, **more)
         except EngineError as exc:
             return [], exc
+        _remember(query, found)
         found = [hit for hit in [*found, *_originals(found)] if not DATA.search(hit.url)]
         return await self._english(query, found), None
 

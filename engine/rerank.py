@@ -341,6 +341,20 @@ def _states_result(item: Slice, query: str) -> bool:
     )
 
 
+def best_told(hits: Sequence, query: str) -> list:
+    """The web search's results, the one whose passage answers best first."""
+    if len(hits) < 2 or not (reader := model()):
+        return list(hits)
+    try:
+        scores = reader.score(query, [f"{hit.title}. {hit.snippet[:900]}" for hit in hits], time.monotonic() + 1)
+    except Exception as exc:
+        log.error("Reranking failed: %s", type(exc).__name__)
+        return list(hits)
+    if len(scores) < len(hits):
+        return list(hits)
+    return [hits[n] for n in sorted(range(len(hits)), key=lambda n: 0.4 * n - scores[n])]
+
+
 def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> list[Scored]:
     """Best match first: word match, matching table rows and the model's reading together."""
     deadline = time.monotonic() + SECONDS

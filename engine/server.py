@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
-from . import rank, rerank, safety, search, sections
+from . import rank, rerank, safety, search, sections, sources
 from .config import Settings
 from .extract import count_tokens, extract
 from .fetch import PDF, Fetcher, account_applies
@@ -309,6 +309,9 @@ def create_app(
         except Exception as exc:  # includes TimeoutError: a plain order beats no answer
             _log_failure("Ranking", exc)
             ranked = rank.rank_hits(hits, context)
+        if not (call.source or call.account or call.role):
+            told = await asyncio.to_thread(rerank.best_told, sources.told(call.query), call.query)
+            ranked = rank.with_told(ranked, told, call.query)
         payload = {
             "results": [
                 {
@@ -325,20 +328,21 @@ def create_app(
         return _encode(payload)
 
     async def inspect(call: InspectIn) -> bytes:
-        doc, warnings = await load(call.url, call.login())
+        told = "" if call.account else sources.passage(call.url, call.query)
+        copy = _copy(call.url, sections.best_lines(told, call.query)) if told else None
+        try:
+            doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
+        except EngineError as exc:
+            if not copy or exc.code not in ("blocked", "internal"):
+                raise
+            note = Warning("partial", "The page could not be opened. This is the web search's own copy of a passage.")
+            return _encode({"outline": [_listed(copy, [copy])], "warnings": _as_dicts([note])})
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
         listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
+        listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
         payload = {
-            "outline": [
-                {
-                    "slice_id": item.slice_id,
-                    "kind": item.kind,
-                    "title": sections.short_title(item, listed),
-                    "tokens": count_tokens(sections.content(item)),
-                }
-                for item in listed
-            ],
+            "outline": [_listed(item, listed) for item in listed],
             "warnings": _as_dicts(warnings),
         }
         if len(listed) < len(slices) or any("~" in item.slice_id for item in listed):
@@ -347,8 +351,16 @@ def create_app(
         return _encode(payload)
 
     async def open_(call: OpenIn) -> bytes:
-        doc, page_warnings = await load(call.url, call.login(), slice_id=call.slice_id)
-        found = sections.find(doc, call.slice_id)
+        copies = {part: _copy(call.url, sources.copied(call.url, part)) for part in call.slice_id.split("+") if part.startswith("w-")}
+        page_ids = "+".join(part for part in call.slice_id.split("+") if part not in copies)
+        if page_ids:
+            doc, page_warnings = await load(call.url, call.login(), slice_id=page_ids)
+            found = sections.find(doc, page_ids)
+            if found and copies:
+                found = sections.together([found, *copies.values()]) if all(copies.values()) else None
+        else:
+            doc, page_warnings = Document(call.url, 200, "", None, ()), ()
+            found = next(iter(copies.values()))
         warnings = _as_dicts(page_warnings)
         if found is None:
             seen = {w["code"] for w in warnings}
@@ -414,6 +426,26 @@ def create_app(
         return _error("unsupported", "Use POST /find, /inspect or /open.")
 
     return app
+
+
+COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
+
+
+def _listed(item: Slice, listed: list[Slice]) -> dict:
+    """One line of the outline."""
+    return {
+        "slice_id": item.slice_id, "kind": item.kind, "title": sections.short_title(item, listed),
+        "tokens": count_tokens(sections.content(item)),
+    }
+
+
+def _copy(url: str, told: str) -> Slice | None:
+    """The web search's own copy of a passage as a slice, cleaned like any page."""
+    if not told:
+        return None
+    title = "Passage from the web search"
+    item = Slice(sources.keep_copy(url, told), "section", title, (title,), told)
+    return safety.clean(Document(url, 200, title, None, (item,)))[0].slices[0]
 
 
 def _explain(exc: Exception) -> str:
