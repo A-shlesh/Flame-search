@@ -203,6 +203,7 @@ def docket(number):
         ("Who wrote the Court's opinion in Alder in 2023?", "22-77"),  # a case named by one side
         ("Which appeals court heard Elder v. Department of Dunes in 2023?", "22-81"),  # decided with another
         ("Who dissented in Alder in 2023?", "22-77"),
+        ("On what date did the Court affirm Alder in 2023?", "22-77"),
         ("When was Gorse v. Heath argued in 2023?", "22-90"),  # no opinion yet
     ],
 )
