@@ -88,7 +88,8 @@ def known_pages(query: str) -> tuple[Hit, ...]:
         found.append(Hit(f"https://www.law.cornell.edu/{kind}/text/{title}/{section}", label))
     if re.search(r"\bproceedings\b|\bfront matter\b", query, re.I):
         this_year = date.today().year
-        years = (this_year - 1,) if PREVIOUS.search(query) else (this_year, this_year - 1)
+        # For "the edition before", the one before that shows where it stands.
+        years = (this_year - 1, this_year - 2) if PREVIOUS.search(query) else (this_year, this_year - 1)
         for venue in re.findall(r"\b(?:ACL|EMNLP)\b", query)[:1]:
             # Each volume starts with its front matter, numbered 0.
             volume = {"ACL": "acl-long", "EMNLP": "emnlp-main"}[venue]
@@ -822,6 +823,14 @@ def copied(url: str, slice_id: str) -> str:
     return _copies.get((_page(url), slice_id), "")
 
 
+_official: OrderedDict[str, set[str]] = OrderedDict()  # the release's own pages, by question
+
+
+def official_pages(query: str) -> set[str]:
+    """The asked release's own pages, which are right even if they open slowly."""
+    return _official.get(query, set())
+
+
 def certain_pages(query: str) -> tuple[Hit, ...]:
     """Pages the query surely means, by address or found in a register by an earlier search."""
     return _certain.get(query) or known_pages(query)
@@ -900,6 +909,7 @@ class WithSources:
                         own.sort(key=lambda hit: -_dates_event(hit, query))  # the page that says it, not just the first
                     if BIRTH.search(query):  # a page on the thing may not say when its namesake was born
                         own = [hit for hit in own if _dates_event(hit, query)]
+                    own.sort(key=lambda hit: not _is_from(hit.url, publishers))  # the organisation asked for first
                     own = {urlsplit(hit.url).hostname: hit for hit in reversed(own)}  # the best one of each site
                     own = list(reversed(own.values()))[:1 if full else 2]
                     kept = [*sure[: 2 if full else 3], *own]
@@ -1041,6 +1051,9 @@ class WithSources:
             )
             notes = [Hit(url, f"{release.name} {release.version} release notes") for url in release.pages]
             found = [*notes, *own, *found]
+            _official[query] = {hit.url for hit in notes}
+            while len(_official) > 500:
+                _official.popitem(last=False)
         return _unique(found, failure)
 
 

@@ -803,3 +803,17 @@ def test_companion_page_is_the_most_general_one_of_the_product():
     assert _main_page_first([general, special, first], context) == [first, general, special]
     assert _main_page_first([general, *others], context) == [general, *others]
     assert _companion_page([first, general], QueryContext("Fern Jobs launch review", "finance")) is None
+
+
+def test_the_releases_own_page_is_kept_when_it_opens_slowly():
+    from engine import sources
+    from engine.models import Candidate
+    from engine.rank import order_candidates
+    query = "newest Fern 3.x minor series initial release as of June 1 2025"
+    own = Hit("https://fern.test/log/3_49_0.html", "Fern 3.49 release notes")
+    mirror = Hit("https://mirror.test/news", "Fern news: release 3.49")
+    text = "2025-02-06 - Fern version 3.49 was released with many fixes. " * 5
+    doc = Document(mirror.url, 200, mirror.title, None, (Slice("s-1", "section", mirror.title, (mirror.title,), text),))
+    sources._official[query] = {own.url}
+    found = order_candidates([Candidate(mirror, doc), Candidate(own, None, problem="timeout")], QueryContext(query))
+    assert own.url in [item.hit.url for item in found]

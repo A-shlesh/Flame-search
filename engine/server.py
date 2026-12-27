@@ -350,8 +350,7 @@ def create_app(
         return _encode(payload)
 
     async def inspect(call: InspectIn) -> bytes:
-        settled = sources.certain_pages(call.query) and not sources.is_question(call.query)
-        told = "" if call.account or settled else sources.passage(call.url, call.query)  # a known page needs no hint
+        told = "" if call.account else sources.passage(call.url, call.query)
         copy = _copy(call.url, sections.best_lines(told, call.query)) if told else None
         try:
             doc, warnings = await load(call.url, call.login(), COPY_S if copy else None)
@@ -368,7 +367,8 @@ def create_app(
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
         listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
-        listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
+        if sources.is_question(call.query) or not sections.states_rows(listed, call.query):
+            listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
         payload = {
             "outline": [_listed(item, listed, sections.edition(doc)) for item in listed],
             "warnings": _as_dicts(warnings),

@@ -22,6 +22,7 @@ from .models import Document, Slice
 from .rank import (
     CORE,
     EVENTS,
+    FILING,
     figures_score,
     is_named,
     line_scores,
@@ -995,6 +996,11 @@ def best_lines(told: str, query: str) -> str:
                 chosen.add(n)
                 size += len(lines[n])
     return "\n".join(lines[n] for n in sorted(chosen))
+
+
+def states_rows(listed: list[Slice], query: str) -> bool:
+    """True if the first slice is a company's table with the asked rows: nothing needs to be added."""
+    return bool(listed and listed[0].kind == "table" and FILING.search(query) and named_rows(listed[0].text.split("\n"), query))
 
 
 def with_told(
