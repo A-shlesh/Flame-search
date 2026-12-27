@@ -990,7 +990,7 @@ def _security(slices: Sequence[Slice], topics=((APART, WHOSE), (PATCH, PACE), (O
 
 # --- the outline ---
 
-FEW, SOME = 3, 3  # slices listed for a long page, and for a short one; /inspect with other words shows others
+FEW, SOME = 4, 6  # slices listed for a long page, and for a short one, whose real text must all stay in reach
 CLOSE = 0.6  # a slice of a long page is listed if it scores this much of the best
 NEARBY = 12  # how many slices are searched for a text that belongs to a price table
 BASE_PRICE = re.compile(

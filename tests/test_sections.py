@@ -680,3 +680,8 @@ def test_the_row_of_the_host_comes_from_the_list_not_from_the_box():
 def test_the_version_at_the_top_of_a_proposal_is_shown():
     body = f"<title>FEP 7 - Named moss</title><h1>FEP 7 - Named moss</h1><p>Status:</p><p>Final</p><p>Fern-Version:</p><p>3.8</p><h2>Abstract</h2><p>This proposal names moss. {LONG}</p>" + f"<h2>More</h2><p>{LONG}</p>" * 9
     assert "Fern-Version:\n3.8" in shown_first(body, "accepted named moss proposal Fern version")
+
+
+def test_a_short_page_lists_all_its_sections(reader):
+    parts = [section(f"s{n}", f"Part {n}", f"Fact {n} about the harbour shop and its malt. " * 6, "Shop") for n in range(6)]
+    assert len(outline(rerank.score_slices(parts, "harbour shop malt", "Shop"), "harbour shop malt", "Shop", parts)) == 6
