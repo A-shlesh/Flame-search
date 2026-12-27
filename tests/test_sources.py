@@ -411,3 +411,14 @@ def test_long_term_support_is_judged_on_the_asked_day():
     product = Product("Fern", "fern.test", series)
     assert find_release("newest Fern LTS release as of June 1 2025", product, []).version == "22"
     assert find_release("previous to newest Fern LTS release as of June 1 2025", product, []).version == "20"
+
+
+def test_series_start_with_their_first_stable_version():
+    from engine.sources import _series
+
+    def claim(version, day):
+        return {"mainsnak": {"datavalue": {"value": version}}, "qualifiers": {"P577": [{"datavalue": {"value": {"time": f"+{day}T00:00:00Z"}}}]}}
+
+    claims = [claim("5.7", "2031-11-22"), claim("5.7.2", "2032-01-08"), claim("5.8 beta", "2032-01-29"), claim("5.8.0", "2032-02-28"), claim("6", "2033-00-00")]
+    assert {item["name"]: item["releaseDate"] for item in _series(claims, False)} == {"5.7": "2031-11-22", "5.8": "2032-02-28"}
+    assert _series([claim("6.0.0", "2033-01-02"), claim("6.1", "2033-03-02")], True) == ({"name": "6", "releaseDate": "2033-01-02"},)

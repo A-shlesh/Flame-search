@@ -682,6 +682,7 @@ class Releases:
     """What a public list of software life cycles knows about a product."""
 
     URL = "https://endoflife.date/api/v1/products/{}/"
+    DATA = "https://www.wikidata.org/w/api.php"
     KEEP_S = 6 * 3600
 
     def __init__(self, client: httpx.AsyncClient):
@@ -702,6 +703,34 @@ class Releases:
         for key, label, known in await self._list():  # "Fedora Linux", "Java JDK": by all words of a name in the list
             if any(name and name <= words for name in known) and (product := await self._look_up(key)):
                 return replace(product, name=label)
+        by_major = bool(re.search(r"\bmajor\b", query, re.I))
+        for name in found[:2]:
+            subject = " ".join(w for w in name.split() if w not in ("LTS", "Newest", "Latest", "Previous"))
+            if len(subject) > 1 and (product := await self._in_wikidata(subject, by_major)):
+                return product
+        return None
+
+    async def _in_wikidata(self, name: str, by_major: bool) -> Product | None:
+        """A product from the free encyclopedia's data, which lists versions and their days."""
+        key = f"wikidata {name.lower()} {by_major}"
+        if key in self._known:
+            return self._known[key][1]
+        try:
+            asked = {"action": "wbsearchentities", "search": name, "language": "en", "format": "json", "limit": 3}
+            items = (await self._client.get(self.DATA, params=asked)).json()["search"]
+            replies = await asyncio.gather(*(self._client.get(self.DATA, params={
+                "action": "wbgetentities", "ids": item["id"], "props": "claims", "format": "json"}) for item in items))
+            for item, reply in zip(items, replies):
+                claims = reply.json()["entities"][item["id"]]["claims"]
+                if series := _series(claims.get("P348", []), by_major):
+                    sites = [claim["mainsnak"]["datavalue"]["value"] for claim in claims.get("P856", []) if "datavalue" in claim["mainsnak"]]
+                    home = urlsplit(sites[0]).hostname or "" if sites else ""
+                    shared = HOSTING & set(home.split("."))
+                    product = Product(name, "" if shared else ".".join(home.split(".")[-2:]), series)
+                    self._known[key] = (time.monotonic(), product)
+                    return product
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+            pass
         return None
 
     async def _list(self) -> list[tuple[str, str, list[set[str]]]]:
@@ -736,6 +765,22 @@ class Releases:
         product = Product(name, "" if shared else ".".join(home.split(".")[-2:]), series)
         self._known[key] = (time.monotonic(), product)
         return product
+
+
+def _series(claims: list[dict], by_major: bool) -> tuple[dict, ...]:
+    """The first day of each series, from dated versions such as 5.7 or 5.7.0; trial versions don't count."""
+    first: dict[str, str] = {}
+    for claim in claims:
+        version = str(claim["mainsnak"].get("datavalue", {}).get("value", "")).lstrip("v")
+        days = [value["datavalue"]["value"]["time"][1:11] for value in claim.get("qualifiers", {}).get("P577", []) if "datavalue" in value]
+        parts = version.split(".")
+        if not re.fullmatch(r"\d+(?:\.\d+){0,3}", version) or not days or days[0].endswith("-00"):
+            continue
+        if any(int(part) for part in parts[1 if by_major else 2 :]):
+            continue  # a later one of its series
+        name = parts[0] if by_major else ".".join(parts[:2])
+        first[name] = min(days[0], first.get(name, days[0]))
+    return tuple({"name": name, "releaseDate": day} for name, day in first.items())
 
 
 def _numbers(version: str) -> tuple[int, ...]:
