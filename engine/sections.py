@@ -265,6 +265,19 @@ def _with_group(lines: list[str], chosen: set[int]) -> set[int]:
     return found
 
 
+def _grouped_rows(lines: list[str], query: str) -> list[int]:
+    """The rows of the groups a question names, such as "Fernland / Number of seats | 4 | 3"."""
+    groups: dict[str, list[int]] = {}
+    for number, line in enumerate(lines[1:], 1):
+        if match := re.match(r"([A-Z][^|/]{2,40}) / ", line):
+            groups.setdefault(match[1], []).append(number)
+    found = []
+    for name in sorted(groups, key=len, reverse=True):  # "West Fernland" is not also "Fernland"
+        query, times = re.subn(rf"\b{re.escape(name)}\b", "|", query)
+        found += groups[name] if times else []
+    return sorted(found)
+
+
 def _rows(lines: list[str], query: str) -> set[int]:
     """The column names, the rows the question names, and the group each row stands in."""
     top = {0}
@@ -274,6 +287,8 @@ def _rows(lines: list[str], query: str) -> set[int]:
             break
         if any(YEAR.fullmatch(cell) for cell in cells) and len(set(_cells(line))) > 1:
             top.update(range(number + 1))
+    if (grouped := _grouped_rows(lines, query)) and len(grouped) <= MOST_ROWS:
+        return top | set(grouped)
     named = [n for n in named_rows(lines, query) if n not in top]
     if len(named) == 1 and named[0] < 3 and not re.search(r"\d", lines[named[0]]):
         top.add(named.pop())  # more column names, such as "Assets | Liabilities"
@@ -407,6 +422,33 @@ def _release_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
             chosen.update(range(first, min(first + after + 1, len(lines))))
         cut.append(item if len(chosen) == len(lines) else _part(item, lines, chosen))
     return cut
+
+
+# --- court cases ---
+
+DECISIVE = re.compile(  # the steps of a case that matter, not the briefs and motions
+    r"Petitions?\b.* filed\b|Petitions? (?:GRANTED|DENIED)|Argued\.|Judgment\b|Adjudged\b|Writs? of certiorari\b"
+    r"|.*\bdelivered the opinion\b|.*\bopinion per curiam\b", re.I | re.S
+)
+
+
+def _case_steps(slices: Sequence[Slice]) -> list[Slice]:
+    """On the page of a Supreme Court case: what it is, and the days it was filed, argued and decided."""
+    if not slices or not ("\nDocketed: |" in slices[0].text and "\nLower Ct: |" in slices[0].text):
+        return []
+    found = [slices[0]]
+    for item, before in zip(slices[1:], slices):
+        lines = item.text.split("\n")
+        steps = [n for n, line in enumerate(lines) if DECISIVE.match(line)]
+        if steps and steps[0] == 0 and before is not slices[0]:  # its day ends the slice before
+            last = before.text.split("\n")
+            if found[-1].slice_id.partition("~")[0] == before.slice_id:
+                found.pop()
+            chosen = {len(last) - 1} | {n for m, line in enumerate(last) if DECISIVE.match(line) for n in (max(0, m - 1), m)}
+            found.append(_part(before, last, chosen))
+        if steps:
+            found.append(_part(item, lines, {n for step in steps for n in (max(0, step - 1), step)}))
+    return [_together([found[0], *found[1:][1 - MOST_PARTS:]])]
 
 
 # --- definitions ---
@@ -851,7 +893,8 @@ def outline(
     else:
         listed = [found for found in ranked[:FEW] if found.score >= CLOSE * ranked[0].score]
     first = (
-        _release_slices(slices, query)
+        _case_steps(slices)
+        or _release_slices(slices, query)
         or _definition(slices, query)
         or _overview(slices, query, page_title)
         or _facts(slices, query, page_title)
