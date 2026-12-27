@@ -842,8 +842,8 @@ def test_a_site_named_after_the_subject_is_not_called_official():
     query = "How tall is Mount Fern?"
     article, fans = Hit("https://en.wikipedia.org/wiki/Mount_Fern", "Mount Fern"), Hit("https://mount-fern.org/height/", "Mount Fern height")
     sources._keep(query, [article, fans])
-    texts = {article: "Mount Fern is a mountain in Alderland. Its height is 4,120 m above the sea, measured in 2020. " * 4,
-             fans: "Climbers love Mount Fern. How tall is it? The top stands 4,120 m high, and tours start every May. " * 4}
+    texts = {article: "Mount Fern is a mountain in Alderland. Its height is 4,120 m above the sea, measured in 2020. " * 12,
+             fans: "Climbers love Mount Fern. How tall is it? The top stands 4,120 m high, and tours start every May. " * 12}
     pages = [Candidate(hit, Document(hit.url, 200, hit.title, None, (Slice("s-1", "section", hit.title, (hit.title,), texts[hit]),))) for hit in (fans, article)]
     first, *rest = order_candidates(pages, QueryContext(query))
     assert first.hit.url == article.url and all(item.trust < 0.8 for item in rest)
