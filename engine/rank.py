@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
 from .registers import issuer
-from .search import known_topics, role_topics
+from .search import companion, known_topics, role_topics
 from .sources import DATA, HOSTING, LANGUAGES, PREVIOUS, article_url, as_of, asked_release, certain_pages, is_encyclopedic, is_question, names
 from .models import Candidate, Document, Hit, QueryContext, Slice
 
@@ -1363,7 +1363,11 @@ def _shortlist(ordered: list[RankedHit], found: list[Candidate], context: QueryC
         if not copy:
             kept.append(item)
         seen.append((address, c.doc.url if c.doc else "", words))
+    kept = _main_page_first(kept, context)
+    more = _companion_page(kept, context)
     kept = kept[: _enough(kept, pages, known, context)]
+    if more and more not in kept:
+        kept = [kept[0], more]
     return [_at_home(item, pages[item.hit.url].doc) for item in kept]
 
 
@@ -1377,6 +1381,30 @@ def with_told(ranked: list[RankedHit], told: list[Hit], query: str) -> list[Rank
         return ranked
     trust, why = _evidence(extra, extra.snippet, query)
     return [*ranked[: MOST - 1], RankedHit(extra, trust, why)]
+
+
+def _main_page_first(kept: list[RankedHit], context: QueryContext) -> list[RankedHit]:
+    """The page on what the job asks about before the one on what else it needs."""
+    word = companion(context.role)[1]
+    if not word or word not in kept[0].hit.title.lower() or _is_role_page(kept[0].hit, context):
+        return kept
+    main = next((r for r in kept if r.trust == 0.95 and _is_role_page(r.hit, context)), None)
+    return [main, *(r for r in kept if r is not main)] if main else kept
+
+
+def _companion_page(kept: Sequence[RankedHit], context: QueryContext) -> RankedHit | None:
+    """The product's own page on what else the job needs, such as its encryption: the most general one."""
+    word = companion(context.role)[1]
+    if not word or kept[0].trust != 0.95:
+        return None
+    general = {*tokenize(companion(context.role)[0]), *tokenize(" ".join(names(context.query))), "configure", "service"}
+    found = {}
+    for item in kept[1:]:
+        title = set(tokenize(_subject_title(item.hit))) - STOPWORDS
+        own = _has_folder(urlsplit(item.hit.url).path.lower().split("/"), " ".join(names(context.query)[:1]))
+        if item.trust == 0.95 and own and set(tokenize(word)) & title:
+            found.setdefault(len(title - general), item)
+    return found[min(found)] if found else None
 
 
 def _same_path(one: str, other: str) -> bool:

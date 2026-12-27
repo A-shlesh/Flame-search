@@ -765,3 +765,41 @@ def test_the_best_result_of_the_web_search_is_the_third_one():
     told = Hit("https://e.test/", "E", "The bell weighs 900 kg.")
     assert [item.hit.title for item in with_told(ranked, [told], "How much does the bell weigh?")] == ["a", "b", "E"]
     assert with_told(ranked, [ranked[1].hit], "How much does the bell weigh?") == ranked
+
+
+# --- a second page for a job type ---
+
+
+def test_known_role_also_looks_for_its_companion_page():
+    from engine.search import search_for_role
+
+    asked = []
+
+    async def lookup(query):
+        asked.append(query)
+        return [Hit(f"https://a.test/{len(asked)}", "Page")]
+
+    asyncio.run(search_for_role(lookup, "Fernhost Jobs launch review", "security"))
+    assert len(asked) == 2 and "encryption at rest" in asked[1]
+    asked.clear()
+    asyncio.run(search_for_role(lookup, "Fernhost Jobs launch review", "finance"))
+    assert len(asked) == 1
+
+
+def test_companion_page_is_the_most_general_one_of_the_product():
+    from engine.rank import RankedHit, _companion_page, _main_page_first
+
+    def ranked(url, title, trust=0.95):
+        return RankedHit(Hit(url, title), trust, "")
+
+    first = ranked("https://docs.fern.test/jobs/security.html", "Security in Fern Jobs")
+    special = ranked("https://docs.fern.test/jobs/web-encryption.html", "Web page thumbnails encryption")
+    general = ranked("https://docs.fern.test/jobs/encryption.html", "Data encryption at rest for Jobs")
+    others = [ranked("https://docs.fern.test/mail/encryption.html", "Data encryption at rest for Mail"),
+              ranked("https://blog.test/jobs/encryption", "Data encryption at rest", 0.5)]
+    context = QueryContext("Fern Jobs launch review", "security")
+    assert _companion_page([first, special, *others, general], context) == general
+    assert _companion_page([first, *others], context) is None
+    assert _main_page_first([general, special, first], context) == [first, general, special]
+    assert _main_page_first([general, *others], context) == [general, *others]
+    assert _companion_page([first, general], QueryContext("Fern Jobs launch review", "finance")) is None

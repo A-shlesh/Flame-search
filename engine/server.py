@@ -342,7 +342,7 @@ def create_app(
         listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
         listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
         payload = {
-            "outline": [_listed(item, listed) for item in listed],
+            "outline": [_listed(item, listed, sections.edition(doc)) for item in listed],
             "warnings": _as_dicts(warnings),
         }
         if len(listed) < len(slices) or any("~" in item.slice_id for item in listed):
@@ -370,7 +370,7 @@ def create_app(
         payload = {
             "slice_id": found.slice_id,
             "kind": found.kind,
-            "content": sections.content(found),
+            "content": sections.content(found, sections.edition(doc)),
             "date": doc.date,
             "warnings": warnings,
         }
@@ -431,11 +431,11 @@ def create_app(
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
 
 
-def _listed(item: Slice, listed: list[Slice]) -> dict:
+def _listed(item: Slice, listed: list[Slice], edition: str = "") -> dict:
     """One line of the outline."""
     return {
         "slice_id": item.slice_id, "kind": item.kind, "title": sections.short_title(item, listed),
-        "tokens": count_tokens(sections.content(item)),
+        "tokens": count_tokens(sections.content(item, edition)),
     }
 
 

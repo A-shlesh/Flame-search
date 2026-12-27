@@ -602,6 +602,9 @@ def _fact_rows(lines: list[str], asked: set[str], is_table: bool) -> list[int]:
     return found
 
 
+BEGAN = re.compile(r"(?!\W*\d)[^.;:]{3,160}\b(?:was|were) (?:launched|opened|built)\b")  # not "1764: The hall was built"
+
+
 def _lead(slices: Sequence[Slice], page_title: str) -> Slice | None:
     """The first paragraph of an article: it names its subject and says what that is."""
     subject = set(tokenize(re.split(r"\s[-–—|]\s", page_title)[0]))
@@ -610,7 +613,7 @@ def _lead(slices: Sequence[Slice], page_title: str) -> Slice | None:
         for number, line in enumerate(lines):
             if len(line) < 60 or not subject & set(tokenize(line[:40])) or HATNOTE.match(line):
                 continue
-            if re.search(r"\b(?:is|was|are|were) (?:an?|the|one|founded|established|created)\b", line[:500]):
+            if re.search(r"\b(?:is|was|are|were) (?:an?|the|one|founded|established|created)\b", line[:500]) or BEGAN.match(line):
                 sentences = _sentences(line)
                 last = 0
                 while last + 1 < len(sentences) and len(" ".join(sentences[: last + 2])) <= LEAD:
@@ -725,6 +728,8 @@ def _overview(slices: Sequence[Slice], query: str, page_title: str) -> list[Slic
         found = _limits(slices) or [_figures(item, query, LONG_PAGE + 1) for item in figures][:1]
     elif re.search(r"\bsecur\w+", page_title, re.I):
         found = _security(slices)
+    elif re.search(r"\bencrypt\w+", page_title, re.I):
+        found = _security(slices, ((OWN_KEY, ENCRYPTS),))
     else:
         found = _limits(slices) if review else []
     return [together(found[:MOST_PARTS])] if found else []
@@ -820,8 +825,25 @@ def _limits(slices: Sequence[Slice]) -> list[Slice]:
     if len(best) < 2:
         return []
     if len(rows) == 1 and len(next(iter(rows.values()))[0].text) <= FIGURES_TABLE:
-        return [next(iter(rows.values()))[0]]  # one table says it all
-    return [_part(item, item.text.split("\n"), numbers) for item, numbers in rows.values()]
+        found = [next(iter(rows.values()))[0]]  # one table says it all
+    else:
+        found = [_part(item, item.text.split("\n"), numbers) for item, numbers in rows.values()]
+    return found + _raised(slices)
+
+
+RAISED = re.compile(  # "You can raise this limit to 5 minutes"
+    r"\b(?:raise|increase|extend|configure|set)\b[^.]{0,60}\b(?:up )?to (?:a maximum of )?\d[\d,.]* (?:seconds|minutes|hours)\b", re.I)
+
+
+def _raised(slices: Sequence[Slice]) -> list[Slice]:
+    """The sentence that says how far the time limit can be raised: a table often gives only a short form."""
+    for item in slices:
+        for line, text in enumerate(item.text.split("\n") if item.kind == "section" and not item.minor else ()):
+            for number, sentence in enumerate(_sentences(text)):
+                if len(sentence) <= DATED_LINE and RAISED.search(sentence):
+                    start = max(number - 1, 0) if re.search(r"\bth(?:is|ese)\b", sentence, re.I) else number
+                    return [_part_of_line(item, line, start, number)]
+    return []
 
 
 BARRIER = re.compile(  # what really keeps customers apart
@@ -848,10 +870,10 @@ def _with_subject(sentences: list[str], number: int) -> int:
     return start
 
 
-def _security(slices: Sequence[Slice]) -> list[Slice]:
+def _security(slices: Sequence[Slice], topics=((APART, WHOSE), (PATCH, PACE), (OWN_KEY, ENCRYPTS))) -> list[Slice]:
     """How customers are kept apart, how fast fixes are applied, and whose keys encrypt the data."""
     found = []
-    for first, second in ((APART, WHOSE), (PATCH, PACE), (OWN_KEY, ENCRYPTS)):
+    for first, second in topics:
         places = []
         for item in slices:
             if item.kind != "section" or item.minor:
@@ -1034,12 +1056,13 @@ def together(items: list[Slice]) -> Slice:
 
 
 PAGES = re.compile(r"pages? \d.*")  # the last step of a path in a PDF
+VALUE = re.compile(r"\d[\d.,]*\s?\S{1,10}(?:\s\([^()]*\d[^()]*\)(?:\[\d+\])?|\[\d+\])")  # "10.2 m (33 ft)" from a facts table
 MARK = re.compile(r"\W*\w{1,5}\W*")  # "(2)" says little without its section
 
 
 def _heading(item: Slice) -> str:
     """The slice's own heading, with the one above it if it says little alone."""
-    steps = [step for step in item.path if step.strip()]
+    steps = [step for step in item.path if step.strip() and not VALUE.fullmatch(step.strip())]
     pages = f" ({steps.pop()})" if steps and PAGES.fullmatch(steps[-1]) else ""
     return " > ".join(steps[-2 if steps and MARK.fullmatch(steps[-1]) else -1 :]) + pages
 
@@ -1058,9 +1081,28 @@ def _shorten(text: str) -> str:
     return text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 1].rsplit(" ", 1)[0] + "…"
 
 
-def content(item: Slice) -> str:
-    """What /open returns: the slice's own heading, a blank line, then the source text."""
+MONTH = r"(?:Jan|Febr?|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)(?:uary|ch|il|ust|ember|ober)?"
+EDITION = re.compile(rf"\b(?!{MONTH}\b)[A-Z][A-Za-z&-]+ (?:19|20)\d\d\b")
+
+
+def edition(doc: Document) -> str:
+    """The edition a PDF is about, such as "FOO 2031", from its title or a line of its first page."""
+    if not doc.is_pdf or not doc.slices:
+        return ""
+    if found := EDITION.search(doc.title):
+        return found.group()
+    first = doc.slices[0]
+    return next((line for line in (*first.path, *first.text.split("\n")) if EDITION.fullmatch(line)), "")
+
+
+def content(item: Slice, edition: str = "") -> str:
+    """What /open returns: the slice's own heading, a blank line, then the source text.
+
+    A part of a yearly report rarely says which year it is about, so the edition comes first.
+    """
     heading = _heading(item)
+    if edition and edition not in f"{heading}\n{item.text}":
+        heading = " > ".join(filter(None, (edition, heading)))
     return "\n\n".join(filter(None, (heading, _clear_rows(item))))
 
 
