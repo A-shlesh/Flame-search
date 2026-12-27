@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: hack-the-flame
+    runtime: docker
+    plan: free
+    autoDeployTrigger: off
+    healthCheckPath: /dashboard
+    envVars:
+      - key: TAVILY_API_KEY
+        sync: false

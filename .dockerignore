@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!engine/
+!engine/*.py
+!engine/dashboard/
+!engine/dashboard/*.py
+!engine/dashboard/*.html
+!engine/dashboard/*.css
+!engine/dashboard/*.js
+!engine/dashboard/*.woff2
+!engine/dashboard/OFL.txt
+!render_app.py
