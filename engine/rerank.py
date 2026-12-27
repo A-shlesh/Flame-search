@@ -25,6 +25,7 @@ import httpx
 from .extract import sentence_ends
 from .models import Slice
 from .registers import FIGURE
+from .sources import names
 from .rank import (
     FIGURES,
     MAIN_TABLE,
@@ -327,11 +328,24 @@ class Scored(NamedTuple):
     part: str  # the lines that fit the question best, or "" if they were not looked at
 
 
+LISTED = 2.0  # for the list that has the asked row and column, over a box that mentions both
 REPORTED = 1.0  # for the table a company states its results in, over prose about them
 RESULTS = re.compile(
     r"\b(?:income statements?|balance sheets?|statements? of (?:consolidated )?(?:income|operations|earnings|cash flows|financial position)"
     r"|results of operations|(?:selected|summary) (?:\w+ )?(?:financial )?(?:data|results|information))\b", re.I)
 SEGMENT = re.compile(r"\bsegments?\b", re.I)
+
+
+def _is_list_of_asked(item: Slice, query: str) -> bool:
+    """True for a table with an asked column and a row on the asked name, not a box that only mentions both."""
+    lines = item.text.split("\n")
+    if item.kind != "table" or len(lines) < 5 or lines[0].count(" | ") < 3 or not named_columns(lines[0], query):
+        return False
+    asked = {word for name in names(query) for word in tokenize(name)}
+    return any(
+        words and words <= asked for line in lines[1:] for cell in line.split(" | ")[:2] if (words := set(tokenize(re.sub(r"[*†‡]|\(.*?\)|\[.*?\]", "", cell))))
+        and not all(word.isdigit() for word in words)
+    )
 
 
 def _states_result(item: Slice, query: str) -> bool:
@@ -417,6 +431,7 @@ def score_slices(slices: Sequence[Slice], query: str, page_title: str = "") -> l
             scores[i] += NAMED
         scores[i] -= EMPTY * _says_nothing_new(item, page_title)
         scores[i] += REPORTED * _states_result(item, asked)
+        scores[i] += LISTED * _is_list_of_asked(item, asked)
         if item.kind == "table" and placed_rows(item.text.split("\n"), asked):
             scores[i] += PLACED + MAIN_RANKING * (not rankings)
             rankings += 1

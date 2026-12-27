@@ -430,3 +430,9 @@ def test_a_releases_own_page_is_known_at_each_of_its_addresses():
     assert sources.is_official_page("https://docs.fern.test/en/stable/releases/4.2", "fern 4.2")
     assert not sources.is_official_page("https://docs.fern.test/en/4.2/releases/5.0/", "fern 4.2")
     assert not sources.is_official_page("https://mirror.test/en/4.2/releases/4.2/", "fern 4.2")
+
+
+def test_a_numbered_name_is_looked_up_with_its_number():
+    from engine.sources import _titles
+    assert _titles("Fernship 11 launch date mission history")[0] == "Fernship 11"
+    assert "Fern 3" not in _titles("newest Fern 3 release as of March 1 2025")

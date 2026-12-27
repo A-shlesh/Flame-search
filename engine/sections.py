@@ -754,6 +754,18 @@ def _by_version(slices: Sequence[Slice], query: str) -> list[Slice]:
     return [together(whole)] if len(found) > 1 else []
 
 
+def _with_version(first: Slice, slices: Sequence[Slice], query: str) -> Slice:
+    """The first slice, with the version a proposal names at its top, such as "Fern-Version: 3.8"."""
+    if not re.search(r"\bversions?\b", query, re.I) or first.slice_id.count("+") + 1 >= MOST_PARTS:
+        return first
+    for item in slices[:3]:
+        lines = item.text.split("\n")
+        for number, line in enumerate(lines[:-1]):
+            if re.fullmatch(r"[A-Z]\w+-Version:?", line.strip()) and re.fullmatch(r"\d+(?:\.\d+)+", lines[number + 1].strip()):
+                return together([first, _part(item, lines, [number, number + 1])])
+    return first
+
+
 def _without(item: Slice, text: str) -> Slice:
     """A slice with some of its text blanked out, so that it is not found twice."""
     return replace(item, text=item.text.replace(text, "x" * len(text)))
@@ -1024,6 +1036,7 @@ def outline(
         first[0] = _with_next_best(first[0], ranked, query, tokens)
     if first:
         first[0] = _key_sentence(first[0], slices, query)
+        first[0] = _with_version(first[0], slices, query)
     if first and PRICE.search(first[0].text) and figures_score(first[0], query, page_title):
         first[0] = _with_base_price(first[0], ranked, query, tokens)
     return first

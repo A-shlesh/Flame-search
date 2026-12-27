@@ -668,3 +668,15 @@ def test_an_opinion_shows_the_sentence_closest_to_the_claim(reader):
     parts.append(section("key", "Holding", f"{LONG} We agree that the operator materially helps those who copy the maps. {LONG}", top))
     first = outline(rerank.score_slices(parts, query, top), query, top, parts)[0]
     assert "the operator materially helps those who copy the maps" in first.text
+
+
+def test_the_row_of_the_host_comes_from_the_list_not_from_the_box():
+    box = "<table><tr><td>Location</td><td>Dorn, Great Alder</td></tr><tr><td>Most gold medals</td><td>Beechland (46)</td></tr></table>"
+    rows = "".join(f"<tr><td>{n}</td><td>{name}</td><td>{40 - n}</td><td>{n}</td><td>{n}</td></tr>" for n, name in enumerate(("Beechland", "Cedarland", "Great Alder*", "Dunes", "Elmland"), 1))
+    body = f"<title>2031 Games medal table</title><h1>2031 Games medal table</h1>{box}<p>{LONG * 6}</p><h2>Medals</h2><table><tr><th>Rank</th><th>Nation</th><th>Gold</th><th>Silver</th><th>Bronze</th></tr>{rows}</table>"
+    assert "3 | Great Alder* | 37" in shown_first(body, "2031 Dorn Games overall medal table Great Alder gold medals country row")
+
+
+def test_the_version_at_the_top_of_a_proposal_is_shown():
+    body = f"<title>FEP 7 - Named moss</title><h1>FEP 7 - Named moss</h1><p>Status:</p><p>Final</p><p>Fern-Version:</p><p>3.8</p><h2>Abstract</h2><p>This proposal names moss. {LONG}</p>" + f"<h2>More</h2><p>{LONG}</p>" * 9
+    assert "Fern-Version:\n3.8" in shown_first(body, "accepted named moss proposal Fern version")
