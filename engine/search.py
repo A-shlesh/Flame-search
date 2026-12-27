@@ -256,6 +256,18 @@ def known_topics(role: str | None) -> tuple[str, ...]:
     return next((topics for jobs, topics in ROLE_TOPICS if words & jobs), ())
 
 
+COMPANIONS = (  # a second look for a page the first search misses, and the word that marks it
+    (ROLE_TOPICS[1][0], "memory limits per CPU configuration", "memory"),
+    (ROLE_TOPICS[2][0], "data encryption at rest", "encryption"),
+)
+
+
+def companion(role: str | None) -> tuple[str, str]:
+    """What else a job type needs to know, as search words and the word its page is named after."""
+    words = set(re.findall(r"\w+", (role or "").lower()))
+    return next(((query, word) for jobs, query, word in COMPANIONS if words & jobs), ("", ""))
+
+
 def role_topics(role: str | None) -> tuple[str, ...]:
     if topics := known_topics(role):
         return topics
@@ -294,6 +306,8 @@ async def search_for_role(lookup, query: str, role: str | None, timeout: float =
     if known_topics(role) and (subject := " ".join(names(query))):
         # The product and what the job needs are enough: "launch review" says little to a search.
         queries = [f"{subject} {known_topics(role)[0]}"]
+        if more := companion(role)[0]:
+            queries.append(f"{subject} {more}")
     lists = await asyncio.gather(*(timed(q) for q in queries), return_exceptions=True)
     if all(isinstance(result, EngineError) and result.code == "internal" for result in lists):
         lists = await asyncio.gather(timed(query), return_exceptions=True)  # one more try

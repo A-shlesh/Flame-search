@@ -8,9 +8,9 @@ import pytest
 
 from engine import rerank
 from engine.extract import extract
-from engine.models import EngineError, FetchedPage, Hit, Slice
+from engine.models import Document, EngineError, FetchedPage, Hit, Slice
 from engine.search import search_for_role
-from engine.sections import content, find, outline, tidy, whole_tables
+from engine.sections import content, edition, find, outline, tidy, whole_tables
 
 LONG = "The harbour office keeps a record of every crossing and its weather. " * 12
 
@@ -470,3 +470,75 @@ def test_search_that_keeps_failing_gives_the_error_in_time():
     with pytest.raises(EngineError):
         search(["slow"])
     assert time.monotonic() - started < 1
+
+
+# --- facts a reader needs to be sure ---
+
+
+def shown_first(body, question):
+    raw = extract(FetchedPage("https://site.test/page", 200, "text/html", body))
+    slices = whole_tables(tidy(raw).slices)
+    first = outline(rerank.score_slices(slices, question, raw.title), question, raw.title, slices)[0]
+    assert content(find(raw, first.slice_id)) == content(first)
+    return content(first)
+
+
+def test_official_page_starts_with_the_launch():
+    results = "Results of the Marlow Telescope are told in many launch year papers on the mission history. "
+    body = (
+        "<title>Marlow Telescope</title><h1>Marlow Telescope</h1><h2>About</h2>"
+        "<p>The Marlow Telescope (formerly DUSK) was launched into space from Port Fern on 3 May 2031.</p>"
+        f"<h2>Results</h2><p>{results}{LONG}</p><p>{LONG}</p><h2>Visits</h2>" + f"<p>{LONG}</p>" * 9
+    )
+    assert "3 May 2031" in shown_first(body, "Marlow Telescope launch year mission history")
+
+
+def test_a_line_of_a_timeline_is_no_first_paragraph():
+    body = (
+        "<title>A timeline of Marlow</title><h1>A timeline of Marlow</h1><h2>1700s</h2>"
+        f"<p>1764: The old Marlow hall burns down, and a new one was built in its place.</p><p>{LONG}</p>"
+        "<h2>1600s</h2><p>1636: Marlow is founded by a vote of the town, the first year in its history.</p>"
+        + f"<h2>Other</h2><p>{LONG}</p>" * 9
+    )
+    assert "1636" in shown_first(body, "Marlow year founded history")
+
+
+@pytest.mark.parametrize("value", ["10.2 m (33 ft)", "0.5 arcsec[2]", "4 kg (9 lb)[11]"])
+def test_a_measure_is_no_heading(value):
+    assert content(Slice("s-1", "section", value, ("Marlow", value), "Text.")) == "Marlow\n\nText."
+    assert content(Slice("s-1", "section", "3 Results", ("Marlow", "3 Results"), "Text.")).startswith("3 Results")
+
+
+def test_limits_come_with_the_sentence_that_raises_them():
+    body = (
+        "<title>Limits - Fernhost Jobs docs</title><h1>Limits</h1><table><tr><th>Feature</th><th>Free</th><th>Paid</th></tr>"
+        "<tr><td>CPU time</td><td>5 ms</td><td>7 min</td></tr><tr><td>Memory</td><td>64 MB</td><td>96 MB</td></tr></table>"
+        f"<h2>Time</h2><p>Jobs stop after 20 seconds. You can raise this limit to 7 minutes.</p><p>{LONG}</p>"
+        + f"<h2>Other</h2><p>{LONG}</p>" * 9
+    )
+    shown = shown_first(body, "Fernhost Jobs paid plan")
+    assert "CPU time | 5 ms | 7 min" in shown and "Jobs stop after 20 seconds. You can raise this limit to 7 minutes." in shown
+
+
+def test_encryption_page_gives_whose_key_it_is():
+    body = (
+        "<title>Data encryption at rest for Fernhost</title><h1>Data encryption at rest for Fernhost</h1>"
+        f"<p>Fernhost always encrypts files.</p><p>{LONG}</p>"
+        f"<p>You can optionally use a customer managed key to encrypt your notes.</p><p>{LONG * 3}</p>"
+    )
+    shown = shown_first(body, "Fernhost launch review")
+    assert "customer managed key to encrypt your notes" in shown and "harbour" not in shown
+
+
+@pytest.mark.parametrize("title, cover, name", [
+    ("Proceedings of the Fern Meeting (FERN 2031)", "Welcome", "FERN 2031"),
+    ("Proceedings of the 9th Meeting", "Interfern 2031", "Interfern 2031"),
+    ("Proceedings of the 9th Meeting", "May 2031", ""),
+    ("Proceedings of the 9th Meeting", "Published in Fern 2031 by us", ""),
+])
+def test_part_of_a_yearly_pdf_names_its_edition(title, cover, name):
+    part = Slice("s-p2-1", "section", "Papers", ("Papers", "page 2"), "In total 40 papers, more than at FERN 2030.")
+    doc = Document("https://a.test/x.pdf", 200, title, None, (Slice("s-p1-1", "section", "", (), cover), part), is_pdf=True)
+    assert edition(doc) == name
+    assert content(part, edition(doc)).split("\n")[0] == " > ".join(filter(None, (name, "Papers (page 2)")))
+    assert edition(replace(doc, is_pdf=False)) == ""

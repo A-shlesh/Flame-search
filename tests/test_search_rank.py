@@ -757,3 +757,41 @@ def test_a_page_that_surely_answers_is_kept_when_it_opens_slowly():
     sources._keep(query, [sure])
     found = order_candidates([Candidate(other, doc), Candidate(sure, None, problem="timeout")], QueryContext(query))
     assert found[0].hit.url == sure.url
+
+
+# --- a second page for a job type ---
+
+
+def test_known_role_also_looks_for_its_companion_page():
+    from engine.search import search_for_role
+
+    asked = []
+
+    async def lookup(query):
+        asked.append(query)
+        return [Hit(f"https://a.test/{len(asked)}", "Page")]
+
+    asyncio.run(search_for_role(lookup, "Fernhost Jobs launch review", "security"))
+    assert len(asked) == 2 and "encryption at rest" in asked[1]
+    asked.clear()
+    asyncio.run(search_for_role(lookup, "Fernhost Jobs launch review", "finance"))
+    assert len(asked) == 1
+
+
+def test_companion_page_is_the_most_general_one_of_the_product():
+    from engine.rank import RankedHit, _companion_page, _main_page_first
+
+    def ranked(url, title, trust=0.95):
+        return RankedHit(Hit(url, title), trust, "")
+
+    first = ranked("https://docs.fern.test/jobs/security.html", "Security in Fern Jobs")
+    special = ranked("https://docs.fern.test/jobs/web-encryption.html", "Web page thumbnails encryption")
+    general = ranked("https://docs.fern.test/jobs/encryption.html", "Data encryption at rest for Jobs")
+    others = [ranked("https://docs.fern.test/mail/encryption.html", "Data encryption at rest for Mail"),
+              ranked("https://blog.test/jobs/encryption", "Data encryption at rest", 0.5)]
+    context = QueryContext("Fern Jobs launch review", "security")
+    assert _companion_page([first, special, *others, general], context) == general
+    assert _companion_page([first, *others], context) is None
+    assert _main_page_first([general, special, first], context) == [first, general, special]
+    assert _main_page_first([general, *others], context) == [general, *others]
+    assert _companion_page([first, general], QueryContext("Fern Jobs launch review", "finance")) is None

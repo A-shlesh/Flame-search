@@ -335,7 +335,7 @@ def create_app(
                     "slice_id": item.slice_id,
                     "kind": item.kind,
                     "title": sections.short_title(item, listed),
-                    "tokens": count_tokens(sections.content(item)),
+                    "tokens": count_tokens(sections.content(item, sections.edition(doc))),
                 }
                 for item in listed
             ],
@@ -358,7 +358,7 @@ def create_app(
         payload = {
             "slice_id": found.slice_id,
             "kind": found.kind,
-            "content": sections.content(found),
+            "content": sections.content(found, sections.edition(doc)),
             "date": doc.date,
             "warnings": warnings,
         }
