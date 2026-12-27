@@ -312,7 +312,7 @@ class GuardedClient(httpx.AsyncHTTPTransport):
 
 BOT_CHECK = re.compile(
     r"just a moment\W*|cookies must be enabled|(?:checking|verifying) (?:you|your browser)\b.*"
-    r"|verify (?:that )?you are (?:a )?human\b.*|are you a robot\b.*", re.I
+    r"|verify (?:that )?you are (?:a )?human\b.*|are you a robot\b.*|making sure (?:that )?you(?:'|’)?(?:re| are) not a bot\b.*", re.I
 )
 
 
@@ -406,6 +406,12 @@ def _refresh(page):
             if found := re.fullmatch(rule, node.attributes["content"] or "", re.I):
                 target = check_url(urljoin(page.url, found.group(1).strip()))
                 return target if target != page.url else None
+    # A script that sends readers on, with the same address for those without scripts.
+    without = re.search(r"<noscript>.*?http-equiv=[\"']?refresh[^>]*url=([^\"'>\s]+)", page.text, re.I | re.S)
+    if without and page.text.count(without[1]) > 1 and "location" in page.text:
+        target = check_url(urljoin(page.url, without[1]))
+        return target if target != page.url else None
+    return None
 
 
 # --- fetch ---

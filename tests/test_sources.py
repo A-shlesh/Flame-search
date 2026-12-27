@@ -401,3 +401,13 @@ def test_an_address_loses_only_what_does_not_change_the_page():
     assert _without_extras("https://a.test/x?hl=en") == "https://a.test/x"
     assert _without_extras("https://a.test/x?id=7&utm_source=mail#part") == "https://a.test/x?id=7#part"
     assert _without_extras("https://a.test/x?id=7") == "https://a.test/x?id=7"
+
+
+def test_long_term_support_is_judged_on_the_asked_day():
+    from engine.sources import Product, find_release
+    series = ({"name": "24", "releaseDate": "2025-05-06", "isLts": True, "ltsFrom": "2025-10-28"},
+              {"name": "22", "releaseDate": "2024-04-24", "isLts": True, "ltsFrom": "2024-10-29"},
+              {"name": "20", "releaseDate": "2023-04-18", "isLts": True, "ltsFrom": "2023-10-24"})
+    product = Product("Fern", "fern.test", series)
+    assert find_release("newest Fern LTS release as of June 1 2025", product, []).version == "22"
+    assert find_release("previous to newest Fern LTS release as of June 1 2025", product, []).version == "20"

@@ -39,7 +39,7 @@ from .rank import (
     YEARS,
 )
 from .rerank import LINK_LISTS, Scored, is_sidebar, pieces
-from .sources import two_releases
+from .sources import asked_release, two_releases
 
 SHORT_PAGE = 600  # tokens
 TINY = 80  # tokens
@@ -435,6 +435,27 @@ def _release_slices(slices: Sequence[Slice], query: str) -> list[Slice]:
 
 
 RELEASED = re.compile(rf"^(?:release date|released(?: on)?|date of release|publication date)\s*:?\s*{DATE}", re.I)
+
+
+def _known_day(slices: Sequence[Slice], query: str) -> list[Slice]:
+    """The line that states the day the asked release is known to have come out."""
+    release = asked_release(query)
+    if not release or not release.day:
+        return []
+    named = re.compile(rf"(?<![\d.]){re.escape(release.version)}(?!\d)")
+    places = []
+    for item in slices:
+        lines = item.text.split("\n")
+        for number, line in enumerate(lines):
+            if len(line) <= LONG_LINE and any(parse_date(found) == release.day for found in re.findall(DATE, line)):
+                near = named.search(line) or named.search(" ".join((*item.path, *lines[max(0, number - 2) : number + 3])))
+                places.append((bool(named.search(line)) + bool(near), -len(places), item, number))
+    if not places:
+        return []
+    _, _, item, number = max(places, key=lambda place: place[:2])
+    lines = item.text.split("\n")
+    chosen = {0, number} if item.kind == "table" else set(range(max(0, number - 1), min(number + 3, len(lines))))
+    return [item if len(item.text) <= SMALL_SECTION else _part(item, lines, chosen)]
 
 
 def _release_line(slices: Sequence[Slice], query: str) -> list[Slice]:
@@ -980,6 +1001,7 @@ def outline(
         listed = [found for found in ranked[:FEW] if found.score >= CLOSE * ranked[0].score]
     first = (
         _case_steps(slices)
+        or _known_day(slices, query)
         or _release_slices(slices, query)
         or _release_line(slices, query)
         or _definition(slices, query)

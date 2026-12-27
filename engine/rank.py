@@ -552,12 +552,15 @@ def _release_score(hit: Hit, body: str, query: str, limit: str) -> float:
             else:
                 own = 6 * (_evidence(hit, "", query)[0] == 0.95)
             days = {_stamp(text) for text in FULL_DATE.findall(f"{hit.snippet[:300]} {body[:3000]}")} | {hit.date}
+            stated = 5 * bool(own and release.day and release.day in {_stamp(text) for text in FULL_DATE.findall(body)})
             path = urlsplit(hit.url).path
             news = re.search(r"\b(?:news|blogs?|weblog|announce\w*|released)\b", f"{hit.title} {path}", re.I)
             if own and re.fullmatch(rf"(?:(?:www|docs|blog|news)\.)?{re.escape(release.site)}", host):
                 own += 2  # not a mailing list or a test copy
             dated = 3 * any(day and _near(day, release.day) for day in days)
-            return 5 + own + dated + bool(news) + 3 * _names_version(last, release.version)
+            return 5 + own + dated + stated + bool(news) + 3 * _names_version(last, release.version)
+        if release.day and release.day in {_stamp(text) for text in FULL_DATE.findall(body)} and _names_version(body, release.version):
+            return 6 + 4 * (f".{host}".endswith(f".{release.site}") if release.site else _evidence(hit, "", query)[0] == 0.95)
         if _title_version(hit, False):
             return -4
     if _preview(hit, query) or re.search(r"\bdraft\b", f"{hit.title} {hit.url}", re.I):

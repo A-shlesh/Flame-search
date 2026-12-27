@@ -650,3 +650,21 @@ def test_a_section_of_many_parts_can_still_be_opened(reader):
     told = " ".join(f"Room {n} of the tower holds {n}00 old maps of Dorn harbour." for n in range(9, 12))
     shown = with_told([first], slices, told, "old maps in room 10")[0]
     assert find(page, shown.slice_id) == shown
+
+
+def test_the_known_day_of_a_release_is_shown_first():
+    from engine import sources
+    query = "newest Fernhost release as of March 1 2031 official announcement"
+    sources._asked[query] = sources.Release("Fernhost", "4.2", "2031-02-20", "fernhost.test")
+    body = ("<title>Fernhost blog</title><h1>Fernhost blog</h1>" + f"<h2>Older</h2><p>{LONG}</p>" * 9
+            + "<h2>Fernhost 4.2 is here</h2><p>Feb. 20, 2031 by the Fernhost team</p><p>We are happy to announce Fernhost 4.2 today.</p>")
+    assert "Feb. 20, 2031" in shown_first(body, query)
+
+
+def test_an_opinion_shows_the_sentence_closest_to_the_claim(reader):
+    query = "Oak v. Elm, 300 F.3d 100 (9th Cir. 2002) the operator materially helps those who copy maps"
+    top = "Oak v. Elm"
+    parts = [section(f"p{n}", f"Part {n}", f"The operator and the maps were discussed on day {n}. {LONG}", top) for n in range(6)]
+    parts.append(section("key", "Holding", f"{LONG} We agree that the operator materially helps those who copy the maps. {LONG}", top))
+    first = outline(rerank.score_slices(parts, query, top), query, top, parts)[0]
+    assert "the operator materially helps those who copy the maps" in first.text

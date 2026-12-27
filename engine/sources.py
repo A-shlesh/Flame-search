@@ -615,7 +615,8 @@ def find_release(query: str, product: Product, hits: list[Hit]) -> Release | Non
     major = re.search(r"\b(\d+)\.x\b", query)
     fits = {}
     for item in product.series:
-        if item["releaseDate"] <= limit and (item.get("isLts") or not re.search(r"\bLTS\b", query)):
+        supported = item.get("isLts") and (item.get("ltsFrom") or "") <= limit  # it was one on that day
+        if item["releaseDate"] <= limit and (supported or not re.search(r"\bLTS\b", query)):
             fits[item["name"]] = item
     if major:
         fits = {name: item for name, item in fits.items() if name.startswith(f"{major[1]}.")}
@@ -686,16 +687,36 @@ class Releases:
     def __init__(self, client: httpx.AsyncClient):
         self._client = client
         self._known: dict[str, tuple[float, Product]] = {}
+        self._all: list | None = None
 
     async def product(self, query: str) -> Product | None:
         """The product a "newest release" question names. Never raises."""
         if not re.search(r"\b(?:releases?|released|series|versions?|LTS)\b", query):
             return None
-        for name in names(AS_OF.sub(" ", query))[:3]:
+        found = names(AS_OF.sub(" ", query))[:4]
+        for name in found[:3]:
             subject = " ".join(w for w in name.split() if w not in ("LTS", "Newest", "Latest", "Previous"))
             if subject and (product := await self._look_up(subject)):
                 return product
+        words = {word.lower() for name in found for word in re.findall(r"[A-Za-z][\w+#.]*", name)} - {"lts", "release", "official"}
+        for key, label, known in await self._list():  # "Fedora Linux", "Java JDK": by all words of a name in the list
+            if any(name and name <= words for name in known) and (product := await self._look_up(key)):
+                return replace(product, name=label)
         return None
+
+    async def _list(self) -> list[tuple[str, str, list[set[str]]]]:
+        """(key, label, the words of each of its names) of every product, longest names first."""
+        if self._all is None:
+            try:
+                reply = await self._client.get(self.URL.format("").rstrip("/") + "/")
+                found = reply.json()["result"]
+                self._all = sorted((
+                    (item["name"], item["label"], [set(re.findall(r"[a-z][\w+#.]*", name.lower().replace("-", " ")))
+                                                   for name in (item["label"], item["name"], *item["aliases"])])
+                    for item in found), key=lambda item: -max(map(len, item[2])))
+            except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError):
+                return []
+        return self._all
 
     async def _look_up(self, name: str) -> Product | None:
         key = re.sub(r"\W+", "-", name.lower()).strip("-")
