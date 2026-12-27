@@ -990,7 +990,7 @@ def _security(slices: Sequence[Slice], topics=((APART, WHOSE), (PATCH, PACE), (O
 
 # --- the outline ---
 
-FEW, SOME = 4, 6  # slices listed for a long page, and for a short one
+FEW, SOME = 3, 3  # slices listed for a long page, and for a short one; /inspect with other words shows others
 CLOSE = 0.6  # a slice of a long page is listed if it scores this much of the best
 NEARBY = 12  # how many slices are searched for a text that belongs to a price table
 BASE_PRICE = re.compile(
@@ -1085,6 +1085,12 @@ def states_rows(listed: list[Slice], query: str) -> bool:
     return bool(listed and listed[0].kind == "table" and FILING.search(query) and named_rows(listed[0].text.split("\n"), query))
 
 
+def _said(sentence: str, shown: str) -> bool:
+    """True if this sentence, or one with the same words and figures, is shown already."""
+    words = set(tokenize(sentence))
+    return sentence in shown or any(len(words & set(tokenize(other))) >= 0.9 * len(words) for line in shown.split("\n") for other in _sentences(line))
+
+
 def with_told(
     listed: list[Slice], slices: Sequence[Slice], told: str, query: str, copy: Slice | None = None
 ) -> list[Slice]:
@@ -1103,7 +1109,7 @@ def with_told(
         for line, text in enumerate(item.text.split("\n")):
             for number, sentence in enumerate(_sentences(text) if item.kind == "section" else [text]):
                 words = set(tokenize(sentence))
-                if len(words) > 3 and sentence not in shown and len(sentence) <= LONG_LINE and any(
+                if len(words) > 3 and not _said(sentence, shown) and len(sentence) <= LONG_LINE and any(
                     len(words & chunk) >= TOLD_WORDS * len(words) for chunk in chunks
                 ):
                     places.append((item, line, number, sentence))

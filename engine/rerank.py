@@ -342,10 +342,16 @@ def _is_list_of_asked(item: Slice, query: str) -> bool:
     if item.kind != "table" or len(lines) < 5 or lines[0].count(" | ") < 3 or not named_columns(lines[0], query):
         return False
     asked = {word for name in names(query) for word in tokenize(name)}
-    return any(
-        words and words <= asked for line in lines[1:] for cell in line.split(" | ")[:2] if (words := set(tokenize(re.sub(r"[*†‡]|\(.*?\)|\[.*?\]", "", cell))))
-        and not all(word.isdigit() for word in words)
-    )
+    for line in lines[1:]:
+        cells = line.split(" | ")
+        figures = sum(bool(re.fullmatch(r"[+−-]?\d[\d.,]*", cell.strip())) for cell in cells)
+        if figures < 3 or 2 * figures < len(cells) - 1:
+            continue  # a bracket or a calendar, not a list of figures
+        for cell in cells[:3]:
+            words = set(tokenize(re.sub(r"[*†‡]|\(.*?\)|\[.*?\]", "", cell)))
+            if words and words <= asked and not all(word.isdigit() for word in words):
+                return True
+    return False
 
 
 def _states_result(item: Slice, query: str) -> bool:
