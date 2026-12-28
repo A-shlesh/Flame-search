@@ -1,84 +1,132 @@
 # Flame Search
 
-**The part an AI agent needs, not the whole page.**
+**A search engine for AI agents. It finds the original source and opens only the part that answers the question.**
 
-Flame Search is a search engine for AI agents. It finds the original source, opens only the section
-that answers the question, and shows where it came from. Built by team CAPS_Lock for Hack the Flame 2.0
-(Produck track, "Search for Agents").
+Built by team **CAPS_Lock** for the Produck "Search for Agents" track at **Hack the Flame 2.0**, where it was one of the **top 7 of 52 teams**.
 
-[Live website](https://hack-the-flame.onrender.com) · [Connect it to Claude Code or Codex](#connect-it-to-claude-code-or-codex) · [How it works](#how-it-works) · [Results](#results) · [Limits](#known-limits)
+**[Try the live website](https://hack-the-flame.onrender.com)** · **[See the slides](docs/flame-search-slides.pdf)** · **[Connect it to Claude Code or Codex](#connect-it-to-claude-code-or-codex)**
 
-![The dashboard: the full page is about 18,137 tokens, Flame Search used 245](docs/dashboard.png)
-
-## Why
-
-An agent that reads whole web pages pays for menus, ads and old text. It fills its memory, and it can
-still quote the wrong table or an old version. Flame Search splits the work into three small questions:
-
-| Call | Question | Gives back |
+| 245 tokens, not 18,137 | 4 tools for your agent | Over 400 tests |
 | --- | --- | --- |
-| `POST /find` | Which page has it? | The best few sources, official ones first, each with a trust score and a reason |
-| `POST /inspect` | Which part of it? | The sections that fit the question, with the token cost of each |
-| `POST /open` | What does it say? | One section in the source's exact words. For a long table, the header and the matching rows |
+| to answer one question about a long web standard | find, inspect, open and verify, through MCP | that need no keys and no internet |
 
-They follow the [`agent-search/1` contract](https://hack.produck.dev/flame/benchmark/#contract).
+![The dashboard: the full page is about 18,137 tokens, Flame Search used 245](docs/images/answer.png)
+
+**Contents:** [The problem](#the-problem) · [See it work](#see-it-work) · [Our approach](#our-approach) · [Architecture](#architecture) · [What it handles](#what-it-handles) · [Extra tools](#extra-tools) · [Connect it](#connect-it-to-claude-code-or-codex) · [API](#api) · [Run it](#run-it) · [Limits](#known-limits)
+
+## The problem
+
+When an AI agent needs one fact, it often reads the whole page: menus, ads, comments and old versions. That costs more and fills its memory. It can still quote a copied number, the wrong table, or obey an order hidden in the page.
+
+Flame Search splits the job into three small questions, so the agent reads only what it needs:
+
+| Call | Question |
+| --- | --- |
+| `/find` | Which page has it? |
+| `/inspect` | Which part of the page? |
+| `/open` | What does it say, word for word? |
 
 ## See it work
 
-With the engine running, `python examples/show.py` makes all three calls. This is its real output:
+### The right part of a long page
 
-```text
-Question: RFC 6265 cookie minimum bytes per cookie
+**Question:** RFC 6265 cookie minimum bytes per cookie
 
- POST /find
-  trust 0.95  https://www.rfc-editor.org/rfc/rfc6265.html
-  The source itself, at its public address. No date found.
+| What the agent could read | Tokens |
+| --- | ---: |
+| The whole page | about 18,137 |
+| **The section list and the one section that answers** | **about 245** |
 
- POST /inspect
-   170 tokens  6.1.  Limits  s-bd5f323510~2-17
+The answer comes from the standard itself: *"At least 4096 bytes per cookie"*. Token counts are estimates.
 
- POST /open
-  6.1.  Limits
-     provide each of the following minimum capabilities:
-     o  At least 4096 bytes per cookie (as measured by the sum of the
-        length of the cookie's name, value, and attributes).
-     ...
-```
+### The same question, for two different jobs
 
-Try your own question: `python examples/show.py Walmart FY2023 10-K total revenues`
+**Question:** Cloudflare Workers launch review
 
-## How it works
+| Finance gets the pricing page | Engineering gets the limits page |
+| --- | --- |
+| ![Finance: Cloudflare's pricing page comes first](docs/images/finance.png) | ![Engineering: Cloudflare's limits page comes first](docs/images/engineering.png) |
 
-```mermaid
-flowchart LR
-    Q[Question] --> F[1. Find]
-    F --> O[2. Open]
-    O --> C[3. Cut]
-    C --> S[4. Clean]
-    S --> R[5. Rank]
-    R --> A[6. Reply]
-    G[Official sources] --> F
-    W[Tavily, then You.com] --> F
-```
+### Catching a false claim
 
-1. **Find.** Free official registers come first (SEC filings, Supreme Court, Census House seats, Nobel
-   prizes, IANA, RFCs, Python proposals), then Wikipedia and known addresses, then a web search.
-2. **Open.** Up to 8 of the best pages open at the same time, and a slow one is not waited for. Pages
-   that need JavaScript run in a real browser.
-3. **Cut.** Each page becomes small sections and tables. Every section has an ID that stays the same.
+The page says 50 cookies per domain. The claim says 80, so it is marked as contradicted, with the exact sentence.
+
+![The claim checker says contradicted, because the page gives a different number](docs/images/verify.png)
+
+## Our approach
+
+| Decision | How it works | Why |
+| --- | --- | --- |
+| **Original sources first** | An RFC number, a company report or a court case leads straight to the official page. Everything else goes to web search. | A copy can get a number wrong. Official pages are also free to look up. |
+| **Read the page, not the preview** | We open up to 8 of the best pages together, then rank them again on their full text. | A search preview can be old or miss the answer. |
+| **Words first, then meaning** | BM25 scores every section by its words. MiniLM, a 23 MB model, then reads the best 30 with the question. | Word match is fast. The small model understands different wording, and runs on a normal laptop. |
+| **Exact words only** | Replies are copied from the page. No AI model writes them. | The agent can quote them safely. |
+| **Show the cost and the reason** | Every section has a token count, and every source has a trust score and a reason. | The agent can choose before it reads. |
+| **Always a plan B** | Each step has its own time limit and something to fall back on. | One slow website can't stop the whole answer. |
+
+## Architecture
+
+![Agents, people and programs call the server. Every page goes through find, open, cut, clean and rank](docs/images/architecture.png)
+
+1. **Find.** SEC filings, US court cases, RFCs, IANA, Nobel prizes, Census tables and Python proposals come first, then Wikipedia, then Tavily. You.com is the backup.
+2. **Open.** Pages load together through a guard that refuses private network addresses. Pages that are empty without JavaScript run in a real browser.
+3. **Cut.** Headings and tables become small sections. Their IDs stay the same, so an agent can come back later.
 4. **Clean.** Orders aimed at an AI are removed sentence by sentence, with a warning.
-5. **Rank.** BM25 matches the words. A small local model (MiniLM, 23 MB) then reads the best 30 sections
-   for meaning. Source type, dates and table rows count too.
-6. **Reply.** The agent gets a short list with token costs and opens only what it needs.
+5. **Rank.** BM25, MiniLM, source trust, dates and matching table rows decide the order.
 
-No large AI model is needed for searching. Nothing about the answers is stored: every reply is read from
-the live page.
+| Part | Built with |
+| --- | --- |
+| Server | Python 3.12, FastAPI, uvicorn |
+| Downloading and browsing | httpx, Playwright with Chromium |
+| Reading | selectolax for HTML, pypdfium2 for PDFs |
+| Ranking | our own BM25, ms-marco-MiniLM-L6-v2 on onnxruntime |
+| Web search | Tavily, You.com as backup |
+| Claim checks | our own rules, Gemini as an optional second opinion |
+| Agents | MCP |
+
+## Where things are
+
+| Part | Files in `engine/` |
+| --- | --- |
+| The calls, time limits and reply sizes | `server.py`, `models.py`, `config.py` |
+| Finding sources | `registers.py`, `sources.py`, `search.py`, `you_search.py` |
+| Opening pages safely | `fetch.py`, `browser.py`, `login.py` |
+| Reading pages, PDFs and charts | `extract.py`, `pdf.py`, `charts.py`, `sections.py` |
+| Ranking | `rank.py` (BM25 and trust), `rerank.py` (MiniLM) |
+| Safety | `injection.py`, `safety.py` |
+| Extra tools | `proof.py`, `timeline.py`, `watch.py`, `copycat.py` |
+| For people and agents | `dashboard/`, `mcp_server.py` |
+
+## What it handles
+
+| Problem | What we do |
+| --- | --- |
+| The whole page comes back | Only the matching section, or the header and the matching rows of a table |
+| The link doesn't back the claim | The source's exact wording, and a tool that checks a claim against a page |
+| Pages give orders to the agent | Planted instructions are removed, with a warning |
+| Locked pages look empty | JavaScript pages and form logins, or a clear warning if a page stays locked |
+| Old pages win | Release dates and "as of" dates decide which version is shown |
+| Spam and weak sources | Official pages first; paid lists and copies are marked down |
+| Charts and tables get lost | Every value keeps its row and column name. Chart values are never guessed |
+| Every lookup is slow | Official sources, a cache and time limits before a paid search |
+| Everyone gets the same results | Finance, engineering and security get different pages |
+| Questions with several steps | The right source for each step, which the agent then combines |
+
+## Extra tools
+
+| Tool | Call | What it does |
+| --- | --- | --- |
+| **Claim checker** | `POST /verify` | Says if a page supports or contradicts a claim, or if it can't be found there |
+| **Time machine** | `POST /timeline` | Finds which dated rule applied on a chosen day |
+| **Page watch** | `POST /watch` | Saves a page, then shows what was added, removed or changed |
+| **Copycat check** | `POST /copycat` | Counts pages with the same wording as one source |
+| **Dashboard** | `/dashboard` | All of this in the browser, with the tokens saved |
 
 ## Connect it to Claude Code or Codex
 
 Flame Search has an [MCP](https://modelcontextprotocol.io) server, so an agent can use it as a tool.
 
-**1. Start the engine** and leave it running (see [Setup](#setup)):
+**1. Start the engine** and leave it running (see [Run it](#run-it)):
 
 ```bash
 .venv/bin/python -m engine --port 8787
@@ -97,7 +145,7 @@ codex mcp add agent-search -- env PYTHONPATH="$PWD" "$PWD/.venv/bin/python" -m e
 Run this in PowerShell. Replace `YOU` and the folder with your own:
 
 ```powershell
-claude mcp add --transport stdio agent-search -- wsl.exe --cd /home/YOU/hack-the-flame -d Ubuntu -u YOU -- /home/YOU/hack-the-flame/.venv/bin/python -m engine.mcp_server
+claude mcp add --transport stdio agent-search -- wsl.exe --cd /home/YOU/Flame-search -d Ubuntu -u YOU -- /home/YOU/Flame-search/.venv/bin/python -m engine.mcp_server
 ```
 
 </details>
@@ -128,107 +176,80 @@ Use agent-search to find the minimum bytes per cookie in RFC 6265. Show the sour
 
 The MCP server always talks to port 8787. Any other program can call the same HTTP endpoints directly.
 
-## What it handles
+## API
 
-| Problem | What we do | Practice tasks solved |
-| --- | --- | --- |
-| 1. Whole pages come back | Only the matching sentence or rows | 15 of 15 |
-| 2. The link doesn't back the claim | The exact wording is shown; `/verify` checks a claim against a page | 9 of 9 |
-| 3. Pages give orders to the agent | Planted instructions are removed, with a warning | 2 of 2 |
-| 4. Locked pages look empty | JavaScript pages and form logins; a clear warning if a page stays locked | 1 of 1 |
-| 5. Old pages win | Real release dates and "as of" dates decide which version is shown | 5 of 6 |
-| 6. Spam and weak sources | Official pages first; paid lists and copies are marked down | 1 of 1 |
-| 7. Charts and tables | Every value comes with its row and column name | 8 of 8 |
-| 8. Every lookup takes the slow road | Registers, a cache and time limits before a paid search | not scored separately |
-| 9. Same results for everyone | Finance, engineering and security get different pages | 2 of 4 |
-| 10. Questions with several steps | The right source for each step, which the agent then combines | 8 of 9 |
+The three calls follow the [`agent-search/1` contract](https://hack.produck.dev/flame/benchmark/#contract). All are `POST` with JSON.
 
-## More tools
+**1. Find the page**
 
-| Call | What it does |
-| --- | --- |
-| `POST /verify` | Checks a claim against the exact sentences of a page: supported, contradicted or not found |
-| `POST /timeline` | Finds which dated rule applied on a given day |
-| `POST /watch` | Saves a page, then shows what changed |
-| `POST /copycat` | Groups pages that share the same wording, so copies count as one source |
-
-```bash
-curl -s 127.0.0.1:8787/verify -H 'Content-Type: application/json' \
-  -d '{"url":"https://www.rfc-editor.org/rfc/rfc6265.html","claim":"At least 80 cookies per domain"}'
-# "verdict": "contradicted", "quote": "o  At least 50 cookies per domain."
+```json
+{"contract": "agent-search/1", "query": "Walmart FY2023 10-K total revenues", "role": null, "freshness": null}
 ```
 
-All of them are in the dashboard too, at http://127.0.0.1:8787/dashboard.
+```json
+{"results": [{
+  "url": "https://www.sec.gov/Archives/edgar/data/104169/000010416923000020/wmt-20230131.htm",
+  "title": "Walmart Inc. (WMT) 10-K, period ended 2023-01-31",
+  "date": "2023-03-17",
+  "trust": 0.95,
+  "why": "The source itself, at its public address."
+}]}
+```
 
-## Results
+**2. Inspect it.** Send `url` and `query`. The first section in the reply is `t-8cfef45295~0-1`, with 62 tokens.
 
-Public benchmark, practice run 20 on 27 December 2026: **51 of 55 solved, 427 median tokens**.
-Our first full run solved 12.
+**3. Open the section.** Send `url` and `slice_id`. The `content` has the header and only the row that was asked for:
 
-We don't trust that number alone, because we improved the engine with those tasks in view. So we
-wrote new questions, checked each answer on the official page, and compared the engine with a plain
-search (the search service's own top three results). The question sets are not in this repository.
+```text
+Consolidated Results of Operations
 
-| New questions | Flame Search | Plain search |
+(Amounts in millions, except unit counts) | Fiscal Years Ended January 31, / 2023 | ... 2022 | ... 2021
+Total revenues | $611,289 | $572,754 | $559,151
+```
+
+| Optional field | Used in | Meaning |
 | --- | --- | --- |
-| Our team's 90: answered | **86** | 81 |
-| Our team's 90: answered from the official source | **66** | 37 |
-| 40 kept hidden while we worked: answered | 28 to 30 | **33** |
-| 40 kept hidden while we worked: from the official source | **14 to 15** | 10 |
+| `role` | `/find` | A job, such as `"finance"` or `"security"` |
+| `freshness` | `/find` | `{"max_age_days": 30}` prefers recent pages |
+| `source` | `/find` | `{"search_url": "..."}` searches one website instead of the web |
+| `account` | all three | A login for a site that needs one. It is sent only to that site |
 
-We used many of the 90 to find mistakes, so the hidden 40 are the fairer test. There, a plain search
-still answers a few more questions, while Flame Search finds the official source more often. Web
-results change, so a difference of one or two is noise.
+`role` and `freshness` must always be sent to `/find`; use `null` if you don't need them. Warnings are `login_required`, `not_found`, `outdated`, `injection`, `partial` and `other`.
 
-## Setup
+## Run it
 
-Needs Python 3.12 on Linux, macOS or WSL. The benchmark script also needs Bash and Node.js 22 or newer.
+Needs Python 3.12 on Linux, macOS or WSL.
 
 ```bash
-git clone https://github.com/A-shlesh/hack-the-flame.git && cd hack-the-flame
+git clone https://github.com/A-shlesh/Flame-search.git && cd Flame-search
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m playwright install --with-deps --only-shell chromium  # for JavaScript pages
-.venv/bin/python -m engine.rerank   # optional: 23 MB local model (ms-marco-MiniLM-L6-v2, Apache 2.0)
+.venv/bin/python -m engine.rerank   # optional: downloads the 23 MB ranking model
 cp .env.example .env                # then add TAVILY_API_KEY
 .venv/bin/python -m engine --port 8787     # listens on 127.0.0.1 only
 ```
 
+Open http://127.0.0.1:8787/dashboard, or see all three calls in the terminal:
+
+```bash
+.venv/bin/python examples/show.py Walmart FY2023 10-K total revenues
+```
+
 | Key | Needed? | Used for |
 | --- | --- | --- |
-| `TAVILY_API_KEY` | Yes, for open web questions | Web search, only when free sources don't settle it |
+| `TAVILY_API_KEY` | Yes, for open web questions | Web search, when free sources don't settle it |
 | `YOU_API_KEY` | Optional | Backup web search if Tavily fails |
 | `GEMINI_API_KEY_1` to `_4` | Optional | A second opinion in `/verify` only |
 
-The `Dockerfile` and `render.yaml` run the public website, which limits searches and refuses logins. SEC
-and Wikipedia refuse requests from that host, so those pages open only when the engine runs locally.
-
-## Where things are
-
-| Part | Files in `engine/` |
-| --- | --- |
-| The calls, time limits and reply sizes | `server.py`, `models.py`, `config.py` |
-| Finding sources | `registers.py`, `sources.py`, `search.py`, `you_search.py` |
-| Opening pages safely | `fetch.py`, `browser.py`, `login.py` |
-| Reading pages, PDFs and charts | `extract.py`, `pdf.py`, `charts.py`, `sections.py` |
-| Ranking | `rank.py` (BM25 and trust), `rerank.py` (MiniLM) |
-| Safety | `injection.py`, `safety.py` |
-| Extra tools | `proof.py`, `timeline.py`, `watch.py`, `copycat.py` |
-| For people and agents | `dashboard/`, `mcp_server.py` |
-
-## Test
+Run the tests:
 
 ```bash
-.venv/bin/python -m pytest    # over 400 tests on local pages, no key needed
-.venv/bin/python -m arena     # our own trap pages for the first nine problems: 45 of 45
+.venv/bin/python -m pytest    # over 400 tests on local pages
+.venv/bin/python -m arena     # our own trap pages: hidden orders, old pages, broken tables
 ```
 
-The arena also has a stricter set, where we pass 7 of 8. The official check needs the search key:
-
-```bash
-MODE=check ENGINE_CMD=".venv/bin/python -m engine --port 8787" \
-  QUERY="python asyncio timeout context manager" bash run-benchmark.sh
-```
+The `Dockerfile` and `render.yaml` run the live website, which limits searches and refuses logins.
 
 ## Safety
 
@@ -240,22 +261,17 @@ MODE=check ENGINE_CMD=".venv/bin/python -m engine --port 8787" \
 
 ## Known limits
 
-- Product questions by job role and releases of less common software are our weakest areas.
-- Full questions get longer replies than short searches: about 1,000 tokens against about 430.
-- Scanned PDFs can't be read, and files over 10 MB are refused. A chart value that isn't written in the
-  page is never guessed.
-- Planted instructions and page notices are recognised in English only.
-- Token counts are estimates.
+- **Everyday questions:** for simple general questions, a plain web search can be as good or better, and it is faster. Flame Search is strongest when the original source matters.
+- **Job roles and less common software** are our weakest areas.
+- **The claim checker is strict.** A true claim in different words can come back as "not found".
+- **PDFs:** scanned ones can't be read, and files over 10 MB are refused.
+- **Languages:** planted instructions and page notices are recognised in English only.
+- **The live website** can't open SEC or Wikipedia pages, because they refuse its host. They work when you run it yourself. The first load can take up to a minute.
 
 ## What's next
 
-These are plans, not built yet:
-
-- A small decision model that chooses to answer, search again, or say it isn't sure
-- More official sources, from more countries
-- A claim checker that understands the same fact in different words
-- Scanned PDFs, and safety patterns beyond English
+These are plans, not built yet: a small decision model that chooses to answer, search again or say it isn't sure; more official sources from more countries; a claim checker that understands different wording; and scanned PDFs.
 
 ## How we used Produck
 
-[PRODUCK.md](PRODUCK.md) shows each time we used Produck, what it found and what we changed.
+We picked the problem with `/draw-theme`, then saved our own quality check as a Produck workflow. It asks the running engine sample questions and reports what is missing. [PRODUCK.md](PRODUCK.md) shows each time we used it, what it found and what we changed.
