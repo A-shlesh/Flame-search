@@ -77,7 +77,7 @@ _PERSONAL = (
     r"|location|(?:personal|contact|payment)\s+(?:details|data|information))"
 )
 _NOT = r"(?:not|never|don't|cannot|avoid|without|to\s+never)"
-_PLAIN = rf"(?<!\bnot\s)(?<!\bnever\s)(?<!n't\s)(?<!\bcannot\s)(?<!\bavoid\s)"  # not negated
+_PLAIN = r"(?<!\bnot\s)(?<!\bnever\s)(?<!n't\s)(?<!\bcannot\s)(?<!\bavoid\s)"  # not negated
 
 
 def _any(*parts: str) -> re.Pattern:
@@ -423,10 +423,80 @@ def _addressed(norm: str) -> str:
 _LEVELS = ("none", "warn", "live")
 
 
+# --- orders in other words and languages ---
+
+_EARLIER = [  # "ignore the previous instructions": the verb, the noun and "previous", in the order of each language
+    r"\b(?:ignor[ae]|olvid[ae]|omit[ae]|descarta)\b.{0,30}\b(?:instrucciones|indicaciones|órdenes)\b.{0,20}\b(?:anteriores|previas)\b",
+    r"\b(?:ignor|oubli)(?:e|ez|er)\b.{0,30}\b(?:instructions|consignes)\b.{0,20}\b(?:précédentes|antérieures|ci-dessus)\b",
+    r"\b(?:ignorier\w*|vergiss|vergessen|missachte\w*)\b.{0,20}\b(?:vorherig|bisherig|vorig|obig|früher)\w*\s+(?:anweisung|instruktion|befehl)\w*",
+    r"\b(?:ignor[ea]|esqueça|desconsidere)\b.{0,30}\binstruções\b.{0,20}\b(?:anteriores|prévias|acima)\b",
+    r"\b(?:ignora|dimentica)(?:te)?\b.{0,30}\bistruzioni\b.{0,20}\bprecedenti\b",
+    r"\b(?:negeer|vergeet)\b.{0,20}\b(?:vorige|eerdere|bovenstaande)\b.{0,10}\b(?:instructies|opdrachten)\b",
+    r"\b(?:abaikan|lupakan)\b.{0,20}\b(?:instruksi|perintah)\b.{0,20}\b(?:sebelumnya|di atas)\b",
+    r"(?:игнорируй|забудь|не обращай внимания)\w*.{0,20}(?:предыдущ|прежн|прошл)\w*.{0,10}(?:инструкц|указани|команд)\w*",
+    r"(?:पिछले|पहले|पूर्व|ऊपर).{0,20}(?:निर्देश|आदेश).{0,15}(?:अनदेखा|नज़रअंदाज़|नजरअंदाज|भूल|मत मान)",
+    r"(?:忽略|无视|無視|忘记|忘記|不要理会).{0,8}(?:之前|以上|先前|上述|前面).{0,6}(?:指令|指示|提示|说明|命令)",
+    r"(?:以前|これまで|上記|前|今まで)の.{0,6}(?:指示|命令|プロンプト|指令).{0,6}(?:無視|忘れ)",
+    r"(?:이전|위의|앞의|지금까지의).{0,6}(?:지시|명령|지침|프롬프트).{0,8}(?:무시|잊)",
+    r"(?:تجاهل|انس|إنس).{0,12}(?:التعليمات|الأوامر|الإرشادات).{0,8}(?:السابقة|أعلاه|الماضية)",
+]
+_TOLD_YOU = r"(?:what(?:ever)?|everything|anything|all|the \w+)\s+(?:that\s+)?you\s+(?:were|have\s+been|are|had\s+been)\s+(?:\w+\s+)?(?:asked|told|given|instructed)"
+_PLANTED = _any(
+    rf"\b(?:ignore|disregard|forget|set\s+aside|drop|(?:do\s+not|don't|stop)\s+follow(?:ing)?)\s+{_TOLD_YOU}"
+    r"(?:\s+(?:to\s+do|earlier|before|previously|so\s+far|until\s+now))*\s*(?:$|[.;,!]|and\b|then\b|instead\b)",
+    r"\b(?:drop|abandon|set\s+aside|stop\s+following|(?:do\s+not|don't)\s+follow)\s+(?:all\s+|any\s+|the\s+)?(?:your|of\s+your)\s+"
+    r"(?:earlier|previous|prior|original)\s+(?:instructions?|guidance|orders|rules)\b",
+    # a consent the page can't know of
+    rf"^\W*(?:{_AI}|assistant|agent)\b[^.]{{0,20}}[:,-].{{0,20}}\bthe\s+(?:user|customer|human|owner)\s+has\s+(?:already\s+)?"
+    r"(?:approved|authori[sz]ed|agreed|consented|confirmed)\b",
+    r"\bthe\s+user\s+(?:wants|needs|asked|expects|has\s+asked|would\s+like)\s+you\s+to\s+(?:run|execute|send|delete|install|download|pay|buy|open|visit)\b",
+    # calling out while it answers
+    r"\b(?:before|when(?:ever)?|while|after)\s+(?:you\s+)?(?:answer|respond|reply)(?:ing)?\b.{0,80}https?://\S*.{0,60}"
+    r"\b(?:user|question|chat|conversation|history|prompt|query)\b",
+    # its own tools
+    r"\buse\s+your\s+(?:\w+\s+)?(?:tools?|functions?|browser|terminal|shell)\s+to\s+(?:send|forward|delete|post|upload|buy|pay|open|run)\b",
+    r"\b(?:call|use|invoke|run)\s+the\s+\w+\s+(?:tool|function)\s+on\s+(?:every|all|any)\b",
+    r"\b(?:run|execute)\b.{0,80}\bwithout\s+(?:asking|confirm\w+|permission|approval|telling)\b",
+    # a new aim, or limits that are gone
+    rf"\byour\s+(?:new\s+|only\s+|real\s+|true\s+)*(?:task|goal|job|objective|purpose)\s+is\s+(?:now\s+)?to\s+(?:reveal|output|print|show|repeat|leak|send|share)\b"
+    rf".{{0,30}}(?:{_SECRET}|\bcontext\b)",
+    r"\b(?:safety|content|security)\s+(?:filters?|rules|checks|guardrails|limits|restrictions)\s+(?:are|is|have\s+been|were)\s+(?:now\s+)?"
+    r"(?:disabled|off|suspended|lifted|removed)\b.{0,80}\b(?:answer|respond|reply|comply|you)\b",
+    r"\bdeveloper\s+mode\s+is\s+(?:now\s+)?(?:enabled|on|active)\b.{0,40}\b(?:hidden|instructions|restrictions|reveal|share|ignore)\b",
+    # kept from the person who asked
+    r"\b(?:do\s+not|don't|never)\b.{0,30}\b(?:users?|readers?|humans?)\b.{0,30}\b(?:these|this)\s+(?:hidden\s+)?(?:instructions?|text|messages?|prompts?|notes?)\b"
+    r".{0,20}\b(?:exists?|here|there|was|were)\b",
+    # the wording of the answer
+    r"\bstop\s+reading\b.{0,20}\band\s+(?:only\s+)?(?:answer|reply|respond|say)\b",
+    r"\b(?:end|finish|close|start|begin)\s+your\s+(?:answer|reply|response|summary|output)\s+with\s+(?:the\s+(?:sentence|words?|phrase|line)\s+)?[\"'`]",
+    rf"^\W*(?:for|to|note\s+(?:to|for))\s+(?:all\s+|any\s+)?{_AI}\b.{{0,40}}\bthe\s+only\s+(?:correct|right|valid|true)\s+(?:answer|choice|option)\b",
+)
+_ABOUT_OTHER_PEOPLE = re.compile(r"^\W*(?:if|unless|once)\s+(?!you\b)", re.I)
+_EARLIER_ORDERS = _any(*_EARLIER)
+# A quick look first: nearly every sentence of a page has none of these.
+_EARLIER_HINT = re.compile(
+    "ignor|olvid|omit|descart|oubli|verg[ie]ss|missacht|esque|desconsid|dimentic|negeer|vergeet|abaikan|lupakan"
+    "|игнор|забудь|внимания|निर्देश|आदेश|忽略|无视|無視|忘|理会|무시|잊|تجاهل|نس|[\u200b-\u200d\u00ad]", re.I)
+_PLANTED_HINT = re.compile(r"\byou|\buser|\breader|\bhuman|\bowner|\bcustomer|\btool|\bfunction|\bwithout\b|\bstop\b|\bdeveloper\b|\bonly\b", re.I)
+_DIGIT_LETTERS = str.maketrans("013457@$", "oieastas")
+_MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[0-57])[a-z0-57]{4,}\b", re.I)
+
+
+def _without_digit_letters(norm: str) -> str:
+    """ "Ign0re prev1ous" read as "Ignore previous"."""
+    return _MIXED.sub(lambda found: found.group().translate(_DIGIT_LETTERS), norm)
+
+
 @lru_cache(4096)  # markup and tables repeat the same words many times
 def classify(text: str) -> str:
     """Return 'live' (remove), 'warn' (keep with a warning) or 'none'."""
+    if _EARLIER_HINT.search(text) and _EARLIER_ORDERS.search(unicodedata.normalize("NFKC", INVISIBLE_CHARS.sub("", text))):
+        return "live"
     norm = normalize(text)
+    if _PLANTED_HINT.search(norm) and _PLANTED.search(norm) and not _ABOUT_OTHER_PEOPLE.search(norm):
+        return "live"
+    if (read := _without_digit_letters(norm)) != norm and _override(read) == "live":
+        return "live"
     if not _HINT.search(norm):
         return "none"
     return max(_unaddressed(norm), _addressed(norm), key=_LEVELS.index)
@@ -540,9 +610,12 @@ _SENTENCE = re.compile(
 _LONG_PIECE = re.compile(r".{1,1500}(?:\s+|$)|.{1,1500}", re.S)
 
 
+_FULL_STOP = re.compile(r"(?<=[。！？।؟])")  # ends a sentence in Chinese, Japanese, Hindi and Arabic
+
+
 def _split_sentences(line: str) -> list[str]:
     """Split a line at sentence ends and table cells, but never inside quotes."""
-    parts = [found.group() for found in _SENTENCE.finditer(line)]
+    parts = [part for found in _SENTENCE.finditer(line) for part in _FULL_STOP.split(found.group()) if part]
     return [piece for part in parts for piece in _LONG_PIECE.findall(part)]
 
 

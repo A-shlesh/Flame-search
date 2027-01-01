@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -28,6 +29,7 @@ from . import rank, rerank, safety, search, sections, sources
 from .config import Settings
 from .extract import count_tokens, extract
 from .fetch import PDF, Fetcher, account_applies
+from .injection import classify
 from .models import (
     CONTRACT,
     Account,
@@ -341,7 +343,7 @@ def create_app(
             "results": [
                 {
                     "url": item.hit.url,
-                    "title": item.hit.title,
+                    "title": _clean_title(item.hit),
                     "date": item.hit.date,
                     "trust": item.trust,
                     "why": item.why[:300],
@@ -464,6 +466,11 @@ SLOW_COPY = "The page could not be opened. This is the web search's own copy of 
 PAUSE_S = 1.2
 BUSY_SITE = "The site refused the request (HTTP 429)."
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
+
+
+def _clean_title(hit: Hit) -> str:
+    """A result's title, or its site if the title gives orders to an AI."""
+    return hit.title if classify(hit.title) == "none" else (urlsplit(hit.url).hostname or "")
 
 
 def _listed(item: Slice, listed: list[Slice], edition: str = "") -> dict:
