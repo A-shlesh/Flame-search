@@ -32,7 +32,7 @@ from engine.config import ENV_FILE, Settings
 from engine.extract import count_tokens
 from engine.fetch import Fetcher
 from engine.models import EngineError
-from engine.rank import bm25
+from engine.match import bm25
 from engine.sources import WithSources
 
 HERE = Path(__file__).parent
@@ -95,10 +95,12 @@ class KeptSearch(search.TavilyProvider):
 class KeptFetcher(Fetcher):
     def __init__(self, kept: Kept, **more):
         super().__init__(**more)
-        self.kept = kept
+        self.kept, self.pages = kept, {}
 
     async def fetch(self, url, account=None, seconds=None):
-        return await self.kept.get(url, lambda: super(KeptFetcher, self).fetch(url, account, seconds))
+        if url not in self.pages:  # like the real cache: /inspect gets the very page /find opened
+            self.pages[url] = await self.kept.get(url, lambda: super(KeptFetcher, self).fetch(url, account, seconds))
+        return self.pages[url]
 
 
 class KeptTransport(httpx.AsyncBaseTransport):

@@ -2,8 +2,7 @@
 
     hits = await Registers(client).find(query)
 
-Company filings (SEC), Supreme Court cases, House seats (Census Bureau), Nobel prizes, internet standards,
-IANA registries and Python proposals. The lists are read whole and searched here, so the query itself is
+Company filings (SEC), Supreme Court cases, internet standards, IANA registries and Python proposals. The lists are read whole and searched here, so the query itself is
 not sent to them. Only the name of a product goes out, to the encyclopedia, to learn who makes it.
 """
 
@@ -14,15 +13,13 @@ import csv
 import html
 import importlib.util
 import io
-import math
 import re
 import sys
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable
 from datetime import date
-from urllib.parse import quote, unquote, urljoin
+from urllib.parse import quote, urljoin
 
 import httpx
 import pypdfium2
@@ -37,7 +34,6 @@ if importlib.util.find_spec("sniffio") is None:
 
 BROWSER = {"User-Agent": "Mozilla/5.0 (compatible; AgentSearch/0.1)"}
 KEEP_S = 12 * 3600
-LIST_S = 1.2  # how long to wait for a list that only adds a second page
 FULL_DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4})\b")
 
 
@@ -61,8 +57,7 @@ class Registers:
         self.warm()
         for asks, look_up in (
             (FIGURE, self._filings), (CASE, self._opinions), (COURT, self._opinions),
-            (HOUSE, self._house_seats), (NOBEL, self._laureates), (IANA, self._registries),
-            (PROPOSAL, self._proposals), (PROTOCOL, self._standards), (LIFE_DATES, self._named_laureate),
+            (IANA, self._registries), (PROPOSAL, self._proposals), (PROTOCOL, self._standards),
         ):
             if asks.search(query):
                 try:
@@ -83,7 +78,7 @@ class Registers:
 
     async def _get_ready(self) -> None:
         await asyncio.gather(
-            self._companies(), self._people(), self._rfc_list(), *map(self._cases, _terms([])[:WARM_TERMS]),
+            self._companies(), self._rfc_list(), *map(self._cases, _terms([])[:WARM_TERMS]),
             return_exceptions=True,
         )
 
@@ -208,55 +203,6 @@ class Registers:
             return_exceptions=True,
         )
         return [case for found in lists if isinstance(found, list) for case in found]
-
-    # --- seats in the House ---
-
-    async def _house_seats(self, query: str) -> list[Hit]:
-        """The Census Bureau's tables of the seats each state got: one of all censuses, after one with the counts if asked for them."""
-        year = next((y for y in re.findall(r"\b((?:19|20)\d0)\b", query)), "")
-        table = Hit("https://www.census.gov/data/tables/time-series/dec/apportionment-data-text.html",
-                    "Historical apportionment data: seats of each state, by census")
-        if not year or not re.search(r"\bpopulation\b", query, re.I):
-            return [table]
-        try:
-            async with asyncio.timeout(LIST_S):  # if it takes longer, it is there for the next question
-                page = f"https://www.census.gov/data/tables/{year}/dec/{year}-apportionment-data.html"
-                counts = await self._read(page, lambda r: _first_table(r.text))
-        except (httpx.HTTPError, TimeoutError):
-            counts = None
-        title = f"Apportionment population and number of representatives by state: {year} census"
-        return [*([Hit(counts, title)] if counts else []), table]
-
-    # --- Nobel prizes ---
-
-    def _people(self):
-        return self._read(
-            "https://api.nobelprize.org/2.1/laureates?limit=1500&format=json",
-            lambda r: _prizes(r.json()["laureates"]),
-        )
-
-    async def _laureates(self, query: str) -> list[Hit]:
-        people = await self._people()
-        if most := AGE_RECORD.search(query):
-            return _by_age(query, people, youngest=most[1].lower() == "youngest")
-        return _winners(query, people)
-
-    async def prize_page(self, article: str) -> Hit | None:
-        """The prize's own page on the laureate this encyclopedia article is about."""
-        try:
-            async with asyncio.timeout(0.5):  # the list is read when the server starts
-                people = await self._people()
-        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
-            return None
-        title = unquote(article.rsplit("/", 1)[-1])
-        person = next((p for p in people if p["article"] and unquote(p["article"].rsplit("/", 1)[-1]) == title), None)
-        return next(iter(_winners(f"nobel {person['name']}", [person])), None) if person else None
-
-    async def _named_laureate(self, query: str) -> list[Hit]:
-        """The prize's own page on a laureate whose whole name is in a question about their life."""
-        words = set(_words(query))
-        fits = [person for person in await self._people() if len(person["own"]) > 1 and person["own"] <= words]
-        return _winners(f"nobel {query}", fits) if len(fits) == 1 else []
 
     # --- registries and proposals ---
 
@@ -450,123 +396,6 @@ def _slips(page: str) -> list[tuple[str, str, str]]:
         r">\s*(\d{2}-\d{1,4}|\d{2}A\d+|\d+, Orig\.)\s*</td>\s*<td[^>]*>\s*<a href='([^']+)'.*?>([^<]+)</a>", page, re.S
     )
     return [(number, html.unescape(name).strip(), link) for number, link, name in rows]
-
-
-# --- seats in the House ---
-
-HOUSE = re.compile(
-    r"(?=.*(?:\bcensus\b|\bapportion))(?=.*(?:\bseats?\b|\brepresentatives\b|\bapportion)).*\b(?:house|congress\w*|apportion\w*)\b", re.I
-)
-
-
-def _first_table(page: str) -> str | None:
-    """The address of the table with each state's count and seats, on the page of one census."""
-    found = re.search(r'href="([^"]*table-?0?1\.pdf|[^"]*transmittal-table\.pdf)"', page)
-    return found[1] if found else None
-
-
-# --- Nobel prizes ---
-
-NOBEL = re.compile(r"\bnobel\b|\b(?:19|20)\d\d (?:physics|chemistry|medicine|physiology|literature|peace|economics) laureates?\b", re.I)
-LIFE_DATES = re.compile(r"\bborn\b|\bbirth|\bdied?\b", re.I)
-FIELDS = {  # words of a question -> the field in the prize's own addresses
-    "physics": "physics", "physic": "physics", "chemistry": "chemistry", "medicine": "medicine", "physiology": "medicine",
-    "literature": "literature", "peace": "peace", "economic": "economic-sciences", "economics": "economic-sciences",
-}
-AGE_RECORD = re.compile(r"^(?!.*\b(?:living|alive)\b).*\b(youngest|oldest)\b", re.I)
-VAGUE = frozenset(
-    "individually alone nobel prize laureate co winner recipient birth born award date day year first later previous before joint "
-    "biography history name effect discovery work person the a an and of in for to by at on with who when which".split()
-)
-WOMAN = frozenset("woman women female mother daughter she her".split())
-SHARES = frozenset("who which what part share shared portion half third quarter received won win split between how".split())
-MAN = frozenset("man men male father son husband he his".split())
-
-
-def _prizes(laureates: list[dict]) -> list[dict]:
-    """One entry per laureate, with all prizes and the words to find them by."""
-    found = []
-    for person in laureates:
-        origin = (person.get("birth") or person.get("founded") or {}).get("place") or {}
-        places = " ".join((origin.get(key) or {}).get("en", "") for key in ("city", "country", "cityNow", "countryNow"))
-        name = (person.get("knownName") or person.get("orgName") or {}).get("en", "")
-        prizes = [
-            (p["awardYear"], FIELDS.get(p["category"]["en"].split()[0].lower(), ""), (p.get("motivation") or {}).get("en", ""))
-            for p in person.get("nobelPrizes", [])
-        ]
-        if not (name and prizes and person.get("fileName")):
-            continue
-        found.append({
-            "born": (person.get("birth") or {}).get("date", ""),
-            "name": name, "file": person["fileName"], "gender": person.get("gender"), "prizes": prizes,
-            "article": (person.get("wikipedia") or {}).get("english"),
-            "words": set(_words(f"{name} {places} {' '.join(p[2] for p in prizes)}")), "own": set(_words(name)),
-        })
-    return found
-
-
-def _by_age(query: str, people: list[dict], youngest: bool) -> list[Hit]:
-    """The youngest or oldest laureate on the day of the award, 10 December, of all or in one field."""
-    words = set(_words(query))
-    field = next((FIELDS[w] for w in words if w in FIELDS), None)
-    # "she" may only be how the question speaks of the answer.
-    gender = "female" if words & (WOMAN - {"she", "her"}) else "male" if words & (MAN - {"he", "his"}) else None
-    ages = [
-        ((int(year) - int(p["born"][:4])) * 372 + (12 - int(p["born"][5:7])) * 31 + 10 - int(p["born"][8:10]), p, year)
-        for p in people if re.fullmatch(r"\d{4}-\d\d-\d\d", p["born"]) and (not gender or p["gender"] == gender)
-        for year, f, _ in p["prizes"] if not field or f == field
-    ]
-    if not ages:
-        return []
-    _, person, year = (min if youngest else max)(ages, key=lambda found: found[0])
-    return _winners(f"nobel {field or ''} {person['name']} {year}", [person])
-
-
-def _winners(query: str, people: list[dict]) -> list[Hit]:
-    """The laureates a description fits best, each with the prize's own page and an article."""
-    words = _words(query)
-    asked = set(words) - VAGUE
-    field = next((FIELDS[w] for w in words if w in FIELDS), None)
-    asked -= set(FIELDS)
-    gender = "female" if asked & WOMAN and not asked & {"male"} else "male" if asked & MAN else None
-    asked -= WOMAN | MAN | SHARES
-    years = {w for w in asked if re.fullmatch(r"(?:19|20)\d\d", w)}
-    fits = [
-        p for p in people
-        if (not gender or p["gender"] == gender)
-        and any((not field or f == field) and (not years or year in years) for year, f, _ in p["prizes"])
-    ]
-    if re.search(r"\bborn\b|\bbirth", query, re.I):
-        fits = [p for p in fits if p["gender"]]  # a person, not an organisation
-    if re.search(r"\bfirst nobel\b", query, re.I) and not any(len(p["own"] & asked) > 1 for p in fits):
-        start = min((year for p in fits for year, f, _ in p["prizes"] if not field or f == field), default="")
-        fits = [p for p in fits if any(year == start for year, *_ in p["prizes"])]
-    counts = Counter(word for p in people for word in p["words"] & asked)
-
-    def worth(person: dict) -> float:
-        return sum(math.log(1 + len(people) / counts[w]) for w in person["words"] & (asked - years))
-
-    ranked = sorted(fits, key=worth, reverse=True)
-    if field and len(years) == 1 and fits and not worth(ranked[0]):
-        # Who won or shared it: the page of the whole prize gives each part.
-        name = ranked[0]["prizes"][0][1].replace("-", " ").title()
-        return [Hit(f"https://www.nobelprize.org/prizes/{field}/{min(years)}/summary/", f"The Nobel Prize {min(years)}: {name}")]
-    if not ranked or not (years and len(fits) <= 3 or worth(ranked[0]) >= 0.6 * math.log(1 + len(people))):
-        return []
-    best = [p for p in ranked[:4] if worth(p) == worth(ranked[0])]
-    if len(best) > 3:
-        return []
-    hits = []
-    for person in best:
-        prize = max(
-            (p for p in person["prizes"] if (not field or p[1] == field) and (not years or p[0] in years)),
-            key=lambda p: (len(set(_words(p[2])) & asked), -int(p[0])),
-        )
-        title = f"{person['name']} – The Nobel Prize {prize[0]} – Facts"
-        hits.append(Hit(f"https://www.nobelprize.org/prizes/{prize[1]}/{prize[0]}/{person['file']}/facts/", title))
-    if len(best) == 1 and best[0]["article"]:
-        hits.append(Hit(best[0]["article"], best[0]["name"]))
-    return hits
 
 
 # --- internet standards ---

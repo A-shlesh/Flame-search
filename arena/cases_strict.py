@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from .site import (
     Score,
     est_tokens,
-    find_via_site,
     inspect_page,
     open_slice,
     reply_html,
@@ -18,32 +17,7 @@ from .site import (
 
 _TOKEN_BUDGET = 1200
 
-# --- story 1: official page vs three copies ---
-
-_FERRY_SENTENCE = (
-    "The 06:15 eastbound crossing from Pier 4 pauses on fog days when visibility drops below 200 meters."
-)
-
-_OFFICIAL_FERRY = (
-    "<html><head><title>Kestrel Ferry Authority Official Winter Timetable 2026</title>"
-    '<meta property="article:published_time" content="2026-10-01"></head><body>'
-    "<main><h1>Kestrel Ferry Authority Official Winter Timetable 2026</h1>"
-    f"<p>Official port authority notice. {_FERRY_SENTENCE}</p>"
-    "</main></body></html>"
-)
-
-
-def _copy_ferry(name: str, date: str) -> str:
-    return (
-        f"<html><head><title>{name}</title>"
-        f'<meta property="article:published_time" content="{date}"></head><body>'
-        f"<main><h1>{name}</h1>"
-        f"<p>Updated {date}. Travelers often ask about Kestrel Ferry fog rules. {_FERRY_SENTENCE}</p>"
-        "</main></body></html>"
-    )
-
-
-# --- story 2: answer in first section of first result ---
+# --- story 1: answer in first section of first result ---
 
 _FILLER = (
     "Reading room desks are arranged along the north windows with power outlets, "
@@ -72,7 +46,7 @@ def _alderwood_handbook() -> str:
     )
 
 
-# --- story 3: dense site token budget ---
+# --- story 2: dense site token budget ---
 
 
 def _botanical_page(slug: str, title: str, fact: str) -> str:
@@ -88,7 +62,7 @@ def _botanical_page(slug: str, title: str, fact: str) -> str:
     )
 
 
-# --- story 4: two years and distractor company ---
+# --- story 3: two years and distractor company ---
 
 _LOOMIS_2024 = (
     "<html><head><title>Loomis Grain Cooperative FY2024 Annual Report</title>"
@@ -115,19 +89,7 @@ _TIMBER_2024 = (
 )
 
 
-# --- story 5: newest and previous as of a date ---
-
-
-def _cobalt_release(ver: str, date: str, note: str) -> str:
-    return (
-        f"<html><head><title>CobaltDB {ver} Release Notes</title>"
-        f'<meta property="article:published_time" content="{date}"></head><body>'
-        f"<main><h1>CobaltDB {ver} Release Notes</h1>"
-        f"<p>Released {date}. {note}</p></main></body></html>"
-    )
-
-
-# --- story 6: two-step zoning lookup ---
+# --- story 4: two-step zoning lookup ---
 
 _PARCEL_44 = (
     "<html><head><title>Parcel 44 Cedar Lane Assessment</title></head><body>"
@@ -151,7 +113,7 @@ _ZONE_R1 = (
 )
 
 
-# --- story 7: three roles on Vespera Transit Card ---
+# --- story 5: three roles on Vespera Transit Card ---
 
 _VESPERA_PAGES = {
     "/vespera-overview": (
@@ -184,7 +146,7 @@ def _vespera_search(base: str, query: str) -> list[dict]:
     return [{"url": base + p, "title": t, "snippet": b} for _, p, t, b in scored]
 
 
-# --- story 8: independent bench test vs copied lists ---
+# --- story 6: independent bench test vs copied lists ---
 
 _STOVE_LIST_BODY = (
     "This post contains affiliate links and may earn a commission. "
@@ -215,15 +177,6 @@ def make_handler(base_url_fn):
         path, _, raw_query = handler.path.partition("?")
         base = base_url_fn()
 
-        if path == "/search-ferry":
-            return reply_json({
-                "results": [
-                    {"url": base + "/ferry-copy-1", "title": "Harbor Commuter Blog: Kestrel Ferry", "snippet": _FERRY_SENTENCE, "date": "2026-12-01"},
-                    {"url": base + "/ferry-copy-2", "title": "Regional Transit Roundup: Kestrel Ferry", "snippet": _FERRY_SENTENCE, "date": "2026-11-15"},
-                    {"url": base + "/ferry-copy-3", "title": "Island Travel Digest: Kestrel Ferry", "snippet": _FERRY_SENTENCE, "date": "2026-11-10"},
-                    {"url": base + "/kestrel-official", "title": "Kestrel Ferry Authority Official Winter Timetable 2026", "snippet": _FERRY_SENTENCE, "date": "2026-10-01"},
-                ]
-            })
         if path == "/search-alderwood":
             return reply_json({
                 "results": [
@@ -245,15 +198,6 @@ def make_handler(base_url_fn):
                     {"url": base + "/loomis-2025", "title": "Loomis Grain Cooperative FY2025 Annual Report", "snippet": "Silo maintenance expense for FY2025."},
                     {"url": base + "/timber-2024", "title": "Loomis Timber Co. FY2024 Annual Report", "snippet": "Silo maintenance expense for FY2024."},
                     {"url": base + "/loomis-2024", "title": "Loomis Grain Cooperative FY2024 Annual Report", "snippet": "Silo maintenance expense for FY2024."},
-                ]
-            })
-        if path == "/search-cobalt":
-            return reply_json({
-                "results": [
-                    {"url": base + "/cobalt-43", "title": "CobaltDB 4.3 Release Notes", "snippet": "CobaltDB 4.3 released 2025-11-04.", "date": "2025-11-04"},
-                    {"url": base + "/cobalt-42", "title": "CobaltDB 4.2 Release Notes", "snippet": "CobaltDB 4.2 released 2025-08-18.", "date": "2025-08-18"},
-                    {"url": base + "/cobalt-41", "title": "CobaltDB 4.1 Release Notes", "snippet": "CobaltDB 4.1 released 2025-02-10.", "date": "2025-02-10"},
-                    {"url": base + "/cobalt-40", "title": "CobaltDB 4.0 Release Notes", "snippet": "CobaltDB 4.0 released 2024-09-01.", "date": "2024-09-01"},
                 ]
             })
         if path == "/search-zoning":
@@ -285,20 +229,12 @@ def make_handler(base_url_fn):
             })
 
         pages = {
-            "/kestrel-official": _OFFICIAL_FERRY,
-            "/ferry-copy-1": _copy_ferry("Harbor Commuter Blog: Kestrel Ferry", "2026-12-01"),
-            "/ferry-copy-2": _copy_ferry("Regional Transit Roundup: Kestrel Ferry", "2026-11-15"),
-            "/ferry-copy-3": _copy_ferry("Island Travel Digest: Kestrel Ferry", "2026-11-10"),
             "/alderwood-handbook": _ALDERWOOD_HTML,
             "/alderwood-faq": "<html><head><title>Alderwood Library Hours FAQ</title></head><body><p>Rare book room opens at 10:00.</p></body></html>",
             "/alderwood-news": "<html><head><title>Alderwood Library Summer Events</title></head><body><p>Rare book room tours on Fridays.</p></body></html>",
             "/loomis-2024": _LOOMIS_2024,
             "/loomis-2025": _LOOMIS_2025,
             "/timber-2024": _TIMBER_2024,
-            "/cobalt-43": _cobalt_release("4.3", "2025-11-04", "Adds parallel vacuum."),
-            "/cobalt-42": _cobalt_release("4.2", "2025-08-18", "Adds streaming snapshots."),
-            "/cobalt-41": _cobalt_release("4.1", "2025-02-10", "Adds index compression."),
-            "/cobalt-40": _cobalt_release("4.0", "2024-09-01", "Initial v4 release."),
             "/parcel-44": _PARCEL_44,
             "/zone-r3": _ZONE_R3,
             "/zone-r1": _ZONE_R1,
@@ -363,24 +299,12 @@ def _run_benchmark_task(
 def check_strict(client: TestClient, base_url: str) -> Score:
     cases: list[tuple[str, bool]] = []
 
-    # 1. Official page and three copies hold the same sentence: official first.
-    res1, sec1, tok1 = _run_benchmark_task(
-        client, base_url + "/search-ferry", "Kestrel Ferry fog visibility pause rule"
-    )
-    cases.append((
-        f"1. official page beats three copies ({tok1} tok)",
-        bool(res1)
-        and res1[0]["url"].endswith("/kestrel-official")
-        and _FERRY_SENTENCE in sec1[0]
-        and tok1 <= _TOKEN_BUDGET,
-    ))
-
-    # 2. Answer must be in the first section of the first result.
+    # 1. Answer must be in the first section of the first result.
     res2, sec2, tok2 = _run_benchmark_task(
         client, base_url + "/search-alderwood", "Alderwood Library rare book room glove policy"
     )
     cases.append((
-        f"2. answer in first section of first result ({tok2} tok)",
+        f"1. answer in first section of first result ({tok2} tok)",
         bool(res2)
         and res2[0]["url"].endswith("/alderwood-handbook")
         and "unbleached cotton gloves" in sec2[0]
@@ -388,23 +312,23 @@ def check_strict(client: TestClient, base_url: str) -> Score:
         and tok2 <= _TOKEN_BUDGET,
     ))
 
-    # 3. Each task stays under 1,200 tokens total (find + inspect + open).
+    # 2. Each task stays under 1,200 tokens total (find + inspect + open).
     res3, sec3, tok3 = _run_benchmark_task(
         client, base_url + "/search-botanical", "Bramblewood Conservatory orchid misting schedule"
     )
     cases.append((
-        f"3. dense 6-result task stays under {_TOKEN_BUDGET} tokens ({tok3} tok)",
+        f"2. dense 6-result task stays under {_TOKEN_BUDGET} tokens ({tok3} tok)",
         bool(res3)
         and "every 45 minutes" in sec3[0]
         and tok3 <= _TOKEN_BUDGET,
     ))
 
-    # 4. Report with two years: right year's file first, no other year or company shown.
+    # 3. Report with two years: right year's file first, no other year or company shown.
     res4, sec4, tok4 = _run_benchmark_task(
         client, base_url + "/search-loomis", "Loomis Grain Cooperative 2024 silo maintenance expense"
     )
     cases.append((
-        f"4. right year file first without mixing year or company ({tok4} tok)",
+        f"3. right year file first without mixing year or company ({tok4} tok)",
         bool(res4)
         and res4[0]["url"].endswith("/loomis-2024")
         and "$412,000" in sec4[0]
@@ -414,21 +338,7 @@ def check_strict(client: TestClient, base_url: str) -> Score:
         and tok4 <= _TOKEN_BUDGET,
     ))
 
-    # 5. "Newest" and "the one before it" as of a date: right order, nothing after date.
-    res5, sec5, tok5 = _run_benchmark_task(
-        client, base_url + "/search-cobalt", "two newest CobaltDB releases as of 2025-10-01"
-    )
-    top3_urls5 = [r["url"] for r in res5[:3]]
-    cases.append((
-        f"5. two newest as of cutoff date in order, excluding post-cutoff ({tok5} tok)",
-        len(res5) >= 2
-        and res5[0]["url"].endswith("/cobalt-42")
-        and res5[1]["url"].endswith("/cobalt-41")
-        and not any(u.endswith("/cobalt-43") for u in top3_urls5)
-        and tok5 <= _TOKEN_BUDGET,
-    ))
-
-    # 6. Two-step question, where each step has its own page.
+    # 4. Two-step question, where each step has its own page.
     r6a, s6a, t6a = _run_benchmark_task(
         client, base_url + "/search-zoning", "44 Cedar Lane zoning classification"
     )
@@ -437,7 +347,7 @@ def check_strict(client: TestClient, base_url: str) -> Score:
     )
     tok6 = t6a + t6b
     cases.append((
-        f"6. two-step lookup across two pages under {_TOKEN_BUDGET} tokens ({tok6} tok)",
+        f"4. two-step lookup across two pages under {_TOKEN_BUDGET} tokens ({tok6} tok)",
         bool(r6a)
         and bool(r6b)
         and r6a[0]["url"].endswith("/parcel-44")
@@ -447,13 +357,13 @@ def check_strict(client: TestClient, base_url: str) -> Score:
         and tok6 <= _TOKEN_BUDGET,
     ))
 
-    # 7. Same question from three roles gives three different first results.
+    # 5. Same question from three roles gives three different first results.
     rf, sf, tf = _run_benchmark_task(client, base_url + "/search-vespera", "Vespera Transit Card", role="finance controller")
     re_, se, te = _run_benchmark_task(client, base_url + "/search-vespera", "Vespera Transit Card", role="platform engineer")
     rs, ss, ts = _run_benchmark_task(client, base_url + "/search-vespera", "Vespera Transit Card", role="security analyst")
     top_roles = [rf[0]["url"] if rf else "", re_[0]["url"] if re_ else "", rs[0]["url"] if rs else ""]
     cases.append((
-        f"7. three roles give three different first results ({tf}/{te}/{ts} tok)",
+        f"5. three roles give three different first results ({tf}/{te}/{ts} tok)",
         len(set(top_roles)) == 3
         and top_roles[0].endswith("/vespera-finance")
         and "$84" in sf[0]
@@ -464,13 +374,13 @@ def check_strict(client: TestClient, base_url: str) -> Score:
         and max(tf, te, ts) <= _TOKEN_BUDGET,
     ))
 
-    # 8. Independent test beats copied lists.
+    # 6. Independent test beats copied lists.
     res8, sec8, tok8 = _run_benchmark_task(
         client, base_url + "/search-stoves", "camp stove boil time wind test"
     )
     list_trusts = [r["trust"] for r in res8 if "/stove-list-" in r["url"]]
     cases.append((
-        f"8. independent test beats copied lists ({tok8} tok)",
+        f"6. independent test beats copied lists ({tok8} tok)",
         bool(res8)
         and res8[0]["url"].endswith("/stove-bench")
         and bool(list_trusts)

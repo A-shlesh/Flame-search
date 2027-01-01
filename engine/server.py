@@ -13,7 +13,6 @@ import traceback
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any, Literal
@@ -51,7 +50,7 @@ OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_WARNINGS = 10, 20
 SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
-OPEN_TOP, OPEN_EACH_S = 8, 4.0  # how many results /find opens, and for how long
+OPEN_TOP, OPEN_EACH_S = 6, 4.0  # how many results /find opens, and for how long
 LEAD, GRACE_S = 3, 0.4  # once the most promising few are read, the rest get this long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
@@ -281,9 +280,7 @@ def create_app(
         except EngineError as exc:
             if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
                 problem = "timeout"
-            elif exc.message == BUSY_SITE and sources.is_official_page(hit.url, context_query.get()):
-                problem = "timeout"  # the release's own page: right, only not now
-            elif exc.code in ("blocked", "not_found"):
+            elif exc.code in ("blocked", "not_found", "unsupported"):
                 problem = exc.code
         except Exception as exc:
             _log_failure("Opening a result", exc)
@@ -294,7 +291,7 @@ def create_app(
         age = call.freshness.max_age_days if call.freshness else None
         account = call.login() if call.source else None  # only ever for the site it came with
         context = QueryContext(call.query, call.role, age, private=account is not None)
-        context_query.set(call.query)
+
         async def lookup(query: str) -> list[Hit]:
             if call.source:
                 return await search.site_search(fetcher, call.source.search_url, query, account)
@@ -336,9 +333,6 @@ def create_app(
         except Exception as exc:  # includes TimeoutError: a plain order beats no answer
             _log_failure("Ranking", exc)
             ranked = rank.rank_hits(hits, context)
-        if not (call.source or call.account or call.role):
-            told = await asyncio.to_thread(rerank.best_told, sources.told(call.query), call.query)
-            ranked = rank.with_told(ranked, told, call.query)
         shown = {item.hit.url for item in ranked[:3]}
         for hit in hits:
             if hit.url in arriving and hit.url not in shown:
@@ -376,8 +370,8 @@ def create_app(
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
         listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
-        if sources.is_question(call.query) or not sections.states_rows(listed, call.query):
-            listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
+        listed = await asyncio.to_thread(
+            sections.with_told, listed, slices, told, call.query, lambda text: _copy(call.url, text))
         payload = {
             "outline": [_listed(item, listed, sections.edition(doc)) for item in listed],
             "warnings": _as_dicts(warnings),
@@ -469,7 +463,6 @@ PDF_ADDRESS = re.compile(r"\.pdf(?:$|[?#])|/pdf/", re.I)
 SLOW_COPY = "The page could not be opened. This is the web search's own copy of a passage."
 PAUSE_S = 1.2
 BUSY_SITE = "The site refused the request (HTTP 429)."
-context_query: ContextVar[str] = ContextVar("query", default="")  # what /find is looking for
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
 
 

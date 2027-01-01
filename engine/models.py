@@ -91,6 +91,7 @@ class Hit:
     title: str
     snippet: str = ""
     date: str | None = None
+    official: str = ""  # whose official website this is, if that was checked
 
 
 @dataclass(frozen=True)
