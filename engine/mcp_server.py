@@ -107,7 +107,10 @@ async def open_slice(url: str, slice_id: str) -> dict:
 
 @server.tool()
 async def verify(url: str, claim: str) -> dict:
-    """Check whether a page supports or contradicts a claim, with the exact sentence."""
+    """Check a claim against a page: supported or contradicted, with the exact sentence.
+
+    The check is strict. "not_found" can mean other wording: read the sentences in `closest` and judge them yourself.
+    """
     return await _post("verify", {"url": url, "claim": claim})
 
 
