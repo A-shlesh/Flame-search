@@ -744,6 +744,168 @@
   "sites": []
  },
  {
+  "id": "daily-01",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who hit six sixes in an over at the 2007 T20 World Cup?",
+  "answer": "Yuvraj",
+  "proof": "https://en.wikipedia.org/wiki/Yuvraj_Singh",
+  "sites": []
+ },
+ {
+  "id": "daily-02",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "highest individual score in odi cricket",
+  "answer": "\\b264\\b",
+  "proof": "https://en.wikipedia.org/wiki/Rohit_Sharma",
+  "sites": []
+ },
+ {
+  "id": "daily-03",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who has taken the most wickets in Test cricket?",
+  "answer": "Muralitharan|Muralidaran",
+  "proof": "https://en.wikipedia.org/wiki/Muttiah_Muralitharan",
+  "sites": []
+ },
+ {
+  "id": "daily-04",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "How many overs does each side get in a one day international?",
+  "answer": "\\b(?:50|fifty)\\b",
+  "proof": "https://en.wikipedia.org/wiki/One_Day_International",
+  "sites": []
+ },
+ {
+  "id": "daily-05",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who played the Joker in The Dark Knight?",
+  "answer": "Ledger",
+  "proof": "https://en.wikipedia.org/wiki/The_Dark_Knight",
+  "sites": []
+ },
+ {
+  "id": "daily-06",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Which Indian song won the Oscar in 2023?",
+  "answer": "Naatu Naatu",
+  "proof": "https://en.wikipedia.org/wiki/Naatu_Naatu",
+  "sites": []
+ },
+ {
+  "id": "daily-07",
+  "kind": "daily life",
+  "set": "open",
+  "question": "what is hummus made of",
+  "answer": "chick ?peas?",
+  "proof": "https://en.wikipedia.org/wiki/Hummus",
+  "sites": []
+ },
+ {
+  "id": "daily-08",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Does the iPhone 15 use USB-C or Lightning?",
+  "answer": "USB[- ‑]?C",
+  "proof": "https://en.wikipedia.org/wiki/IPhone_15",
+  "sites": []
+ },
+ {
+  "id": "daily-09",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who sang Tum Hi Ho?",
+  "answer": "Arijit",
+  "proof": "https://en.wikipedia.org/wiki/Tum_Hi_Ho",
+  "sites": []
+ },
+ {
+  "id": "daily-10",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Who made the game Elden Ring?",
+  "answer": "From ?Software",
+  "proof": "https://en.wikipedia.org/wiki/Elden_Ring",
+  "sites": []
+ },
+ {
+  "id": "daily-11",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who is the author of One Piece?",
+  "answer": "\\bOda\\b",
+  "proof": "https://en.wikipedia.org/wiki/One_Piece",
+  "sites": []
+ },
+ {
+  "id": "daily-12",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Who won the Champions League in 2023?",
+  "answer": "Manchester City|Man City",
+  "proof": "https://en.wikipedia.org/wiki/2023_UEFA_Champions_League_final",
+  "sites": []
+ },
+ {
+  "id": "daily-13",
+  "kind": "daily life",
+  "set": "open",
+  "question": "full form of EMI in loans",
+  "answer": "equated monthly",
+  "proof": "https://en.wikipedia.org/wiki/Equated_monthly_installment",
+  "sites": []
+ },
+ {
+  "id": "daily-14",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "can dogs eat chocolate",
+  "answer": "toxic|poison|theobromine",
+  "proof": "https://en.wikipedia.org/wiki/Theobromine_poisoning",
+  "sites": []
+ },
+ {
+  "id": "daily-15",
+  "kind": "daily life",
+  "set": "open",
+  "question": "how many hours of sleep do adults need",
+  "answer": "\\b(?:7|seven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Sleep",
+  "sites": []
+ },
+ {
+  "id": "daily-16",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "What does arigato mean?",
+  "answer": "thank",
+  "proof": "https://en.wiktionary.org/wiki/arigato",
+  "sites": []
+ },
+ {
+  "id": "daily-17",
+  "kind": "daily life",
+  "set": "open",
+  "question": "In which city is the Hawa Mahal?",
+  "answer": "Jaipur",
+  "proof": "https://en.wikipedia.org/wiki/Hawa_Mahal",
+  "sites": []
+ },
+ {
+  "id": "daily-18",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "How many players are in a kabaddi team on the mat?",
+  "answer": "\\b(?:7|seven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Kabaddi",
+  "sites": []
+ },
+ {
   "id": "no-01",
   "kind": "no answer",
   "set": "open",

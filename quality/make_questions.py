@@ -1,4 +1,4 @@
-"""The 80 questions of the quality test, with the answer, a page that proves it, and its official sites.
+"""The 98 questions of the quality test, with the answer, a page that proves it, and its official sites.
 
     python -m quality.make_questions     # writes questions.json
 
@@ -95,6 +95,26 @@ QUESTIONS = {
         ("How many digits does an Indian PIN code have?", r"\b(?:six|6)[- ]digits?", W + "Postal_Index_Number", "gov.in"),
         ("Which city was the capital of Japan before Tokyo?", r"Kyoto", W + "Kyoto", ""),
         ("Which Chinese city hosted the 2010 World Expo?", r"Shanghai", W + "Expo_2010", ""),
+    ],
+    "daily life": [  # sport, films, food, phones, music, travel: no official source to lean on
+        ("Who hit six sixes in an over at the 2007 T20 World Cup?", r"Yuvraj", W + "Yuvraj_Singh", ""),
+        ("highest individual score in odi cricket", r"\b264\b", W + "Rohit_Sharma", ""),
+        ("Who has taken the most wickets in Test cricket?", r"Muralitharan|Muralidaran", W + "Muttiah_Muralitharan", ""),
+        ("How many overs does each side get in a one day international?", r"\b(?:50|fifty)\b", W + "One_Day_International", ""),
+        ("Who played the Joker in The Dark Knight?", r"Ledger", W + "The_Dark_Knight", ""),
+        ("Which Indian song won the Oscar in 2023?", r"Naatu Naatu", W + "Naatu_Naatu", ""),
+        ("what is hummus made of", r"chick ?peas?", W + "Hummus", ""),
+        ("Does the iPhone 15 use USB-C or Lightning?", r"USB[- ‑]?C", W + "IPhone_15", ""),
+        ("Who sang Tum Hi Ho?", r"Arijit", W + "Tum_Hi_Ho", ""),
+        ("Who made the game Elden Ring?", r"From ?Software", W + "Elden_Ring", ""),
+        ("Who is the author of One Piece?", r"\bOda\b", W + "One_Piece", ""),
+        ("Who won the Champions League in 2023?", r"Manchester City|Man City", W + "2023_UEFA_Champions_League_final", ""),
+        ("full form of EMI in loans", r"equated monthly", W + "Equated_monthly_installment", ""),
+        ("can dogs eat chocolate", r"toxic|poison|theobromine", W + "Theobromine_poisoning", ""),
+        ("how many hours of sleep do adults need", r"\b(?:7|seven)\b", W + "Sleep", ""),
+        ("What does arigato mean?", r"thank", "https://en.wiktionary.org/wiki/arigato", ""),
+        ("In which city is the Hawa Mahal?", r"Jaipur", W + "Hawa_Mahal", ""),
+        ("How many players are in a kabaddi team on the mat?", r"\b(?:7|seven)\b", W + "Kabaddi", ""),
     ],
     "no answer": [  # the thing asked about does not exist
         ("What does RFC 99999 define?", "", "", ""),
