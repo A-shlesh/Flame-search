@@ -2,7 +2,7 @@
 
 **A search engine for AI agents. It finds the original source and opens only the part that answers the question.**
 
-🏆 **Finalist at Hack the Flame 2.0: one of the top 7 of 52 teams in the Produck "Search for Agents" track.**
+**Finalist at Hack the Flame 2.0: one of the top 7 of 52 teams in the Produck "Search for Agents" track.**
 
 Built in 24 hours by team **CAPS_Lock** at [Ignite Room's online hackathon](https://thenymble.com/events/hack-the-flame-2-0), 26 and 27 December 2026.
 
