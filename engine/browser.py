@@ -177,12 +177,12 @@ class PageActivity:
 
 # --- browser lifecycle ---
 
+START_S = 10.0
 RETRY_S = 60.0  # how long a page that could not be rendered is left alone
 
 class Browser:
     def __init__(self):
-        self.driver = self.browser = None
-        self.lock = asyncio.Lock()
+        self.driver = self.browser = self.starting = None
         self.sites = deque(maxlen=128)
         self.failed = {}  # (page, had account) -> when rendering it failed
 
@@ -207,18 +207,23 @@ class Browser:
         )
 
     async def start(self):
+        """The running browser. A page that gives up waiting doesn't stop it from starting for the next one."""
+        if not self.browser or not self.browser.is_connected():
+            if not self.starting or self.starting.done():
+                self.starting = asyncio.create_task(self._launch())
+            await asyncio.shield(self.starting)
+        return self.browser
+
+    async def _launch(self):
         from playwright.async_api import async_playwright
 
-        async with self.lock:
-            if not self.driver:
-                self.driver = await async_playwright().start()
-            if not self.browser or not self.browser.is_connected():
-                # Unhandled traffic fails closed. Only route.fulfill supplies network responses.
-                self.browser = await self.driver.chromium.launch(
-                    proxy={"server": "http://127.0.0.1:1", "bypass": "<-loopback>"},
-                    args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
-                )
-            return self.browser
+        if not self.driver:
+            self.driver = await async_playwright().start()
+        # Unhandled traffic fails closed. Only route.fulfill supplies network responses.
+        self.browser = await self.driver.chromium.launch(
+            proxy={"server": "http://127.0.0.1:1", "bypass": "<-loopback>"},
+            args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        )
 
     async def render(self, url, account):
         fetcher = Fetcher(renderer=self, authenticator=make_authenticator())
@@ -236,15 +241,18 @@ class Browser:
             try:
                 from playwright.async_api import Error
 
+                async with asyncio.timeout(START_S):
+                    await self.start()  # the first time this can take seconds, which aren't the page's fault
                 async with asyncio.timeout(4):
                     html = await self.run(source, client, cookie, jar, limit)
             except ImportError:
                 return replace(source, truncated=True)
             except (Error, TimeoutError, OSError) as exc:
                 log.debug("Render failed: %s", type(exc).__name__)
-                if len(self.failed) >= 128:
-                    self.failed.clear()
-                self.failed[key] = time.monotonic()
+                if self.browser:  # else it is the browser that failed, not the page
+                    if len(self.failed) >= 128:
+                        self.failed.clear()
+                    self.failed[key] = time.monotonic()
                 return replace(source, truncated=True)
             if html and _origin(source.url) not in self.sites:
                 self.sites.append(_origin(source.url))
@@ -278,6 +286,8 @@ class Browser:
             await context.close()
 
     async def aclose(self):
+        if self.starting:
+            await asyncio.gather(self.starting, return_exceptions=True)
         if self.browser:
             await self.browser.close()
         if self.driver:

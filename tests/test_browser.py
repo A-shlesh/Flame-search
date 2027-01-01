@@ -197,3 +197,39 @@ def test_http_speed(app):
             await renderer.aclose()
 
     asyncio.run(run())
+
+
+def test_a_slow_browser_start_is_not_blamed_on_the_page(monkeypatch):
+    from engine.models import FetchedPage
+
+    page = FetchedPage("https://fern.test/", 200, "text/html", '<div id="root"></div><script src="/app.js"></script>')
+    renderer = Browser()
+    started = []
+
+    class Running:
+        def is_connected(self):
+            return True
+
+        async def close(self):
+            pass
+
+    async def launch():
+        started.append(1)
+        await asyncio.sleep(0.3)
+        renderer.browser = Running()
+
+    async def run(*_):
+        return "<main>Open daily at 7.</main>"
+
+    async def both():
+        monkeypatch.setattr(renderer, "_launch", launch)
+        monkeypatch.setattr(renderer, "run", run)
+        monkeypatch.setattr("engine.browser.START_S", 0.05)
+        first = await renderer.render_page(page, None, "", None, 10_000)
+        monkeypatch.setattr("engine.browser.START_S", 5)
+        second = await renderer.render_page(page, None, "", None, 10_000)
+        await renderer.aclose()
+        return first, second
+
+    first, second = asyncio.run(both())
+    assert first.truncated and "Open daily" in second.text and len(started) == 1
