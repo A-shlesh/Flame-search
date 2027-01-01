@@ -2,11 +2,17 @@
 
 **A search engine for AI agents. It finds the original source and opens only the part that answers the question.**
 
-Built by team **CAPS_Lock** for the Produck "Search for Agents" track at **Hack the Flame 2.0**, where it was one of the **top 7 of 52 teams**.
+🏆 **Finalist at Hack the Flame 2.0: one of the top 7 of 52 teams in the Produck "Search for Agents" track.**
+
+Built in 24 hours by team **CAPS_Lock** at [Ignite Room's online hackathon](https://thenymble.com/events/hack-the-flame-2-0), 26 and 27 December 2026.
+
+| 1,264 people | Top 100 teams | 52 teams | 7 finalists |
+| :---: | :---: | :---: | :---: |
+| registered for the hackathon | selected for the 24-hour build | built for our track | presented live to the judges, **including us** |
 
 **[Try the live website](https://hack-the-flame.onrender.com)** · **[See the slides](docs/flame-search-slides.pdf)** · **[Connect it to Claude Code or Codex](#connect-it-to-claude-code-or-codex)**
 
-| 245 tokens, not 18,137 | 4 tools for your agent | Over 400 tests |
+| 245 tokens, not 18,137 | 4 tools for your agent | 1,203 tests |
 | --- | --- | --- |
 | to answer one question about a long web standard | find, inspect, open and verify, through MCP | that need no keys and no internet |
 
@@ -245,7 +251,7 @@ Open http://127.0.0.1:8787/dashboard, or see all three calls in the terminal:
 Run the tests:
 
 ```bash
-.venv/bin/python -m pytest    # over 400 tests on local pages
+.venv/bin/python -m pytest    # 1,203 tests on local pages
 .venv/bin/python -m arena     # our own trap pages: hidden orders, old pages, broken tables
 ```
 
