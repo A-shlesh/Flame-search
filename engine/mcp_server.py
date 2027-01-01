@@ -31,6 +31,7 @@ async def lifespan(_: FastMCP):
     from .server import create_app
 
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)  # stdout belongs to the protocol
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it would write every question to the agent's log
     app = create_app()
     async with app.router.lifespan_context(app):
         yield app

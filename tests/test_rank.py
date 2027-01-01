@@ -125,7 +125,7 @@ def wikidata(sites):
             return httpx.Response(200, json={"search": found})
         name = next(iter(sites))
         claim = {"mainsnak": {"datavalue": {"value": sites[name]}}, "rank": "normal"}
-        return httpx.Response(200, json={"entities": {"Q1": {"claims": {"P856": [claim]}}}})
+        return httpx.Response(200, json={"claims": {"P856": [claim]}})
     return Owners(httpx.AsyncClient(transport=httpx.MockTransport(reply)))
 
 

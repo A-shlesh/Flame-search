@@ -167,3 +167,24 @@ def test_an_address_loses_only_what_does_not_change_the_page():
     assert _without_extras("https://a.test/x?id=7") == "https://a.test/x?id=7"
 
 
+def test_only_the_encyclopedia_is_told_which_project_asks():
+    asked = {}
+
+    def reply(request):
+        asked[request.url.host] = request.headers["user-agent"]
+        return httpx.Response(404)
+
+    class Fern:
+        async def search(self, *_):
+            return [Hit("https://www.fern.org/", "Fern")]
+
+        async def aclose(self):
+            pass
+
+    async def run():
+        provider = WithSources(Fern(), httpx.MockTransport(reply))
+        await provider.search("RFC 9999 and fern", 5, None)
+        await provider.aclose()
+
+    asyncio.run(run())
+    assert "github.com" in asked["www.wikidata.org"] and "github.com" not in asked["www.rfc-editor.org"]

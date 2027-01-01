@@ -31,7 +31,8 @@ SHARED = frozenset(  # anyone can have a page here, so the site's owner says not
     "instagram.com youtube.com linkedin.com".split()
 )
 SECOND = {"co", "com", "org", "net", "ac", "edu", "or", "ne"}  # in "example.co.in"
-LOOKUP_S, MOST = 1.2, 4
+LOOKUP_S, MOST = 1.5, 4
+SAME_NAME = 4  # entries of one name that are looked at, such as the language and the snake
 
 
 def is_government(host: str) -> bool:
@@ -88,19 +89,22 @@ class Owners:
             async with asyncio.timeout(LOOKUP_S):
                 asked = {"action": "wbsearchentities", "search": name, "language": "en", "format": "json", "limit": 10}
                 items = (await self._client.get(self.URL, params=asked)).json()["search"]
-                ids = [item["id"] for item in items if item.get("match", {}).get("text", "").lower() == key]
-                entries = {}
-                if ids:
-                    asked = {"action": "wbgetentities", "ids": "|".join(ids), "props": "claims", "format": "json"}
-                    entries = (await self._client.get(self.URL, params=asked)).json()["entities"]
+                ids = [item["id"] for item in items
+                       if key in (item.get("label", "").lower(), item.get("match", {}).get("text", "").lower())][:SAME_NAME]
+                # Only the websites: a whole entry can be over a megabyte.
+                replies = await asyncio.gather(*(self._client.get(self.URL, params={
+                    "action": "wbgetclaims", "entity": one, "property": "P856", "format": "json"}) for one in ids))
             hosts = {
                 (urlsplit(claim["mainsnak"]["datavalue"]["value"]).hostname or "").removeprefix("www.")
-                for entry in entries.values() for claim in entry.get("claims", {}).get("P856", [])
+                for reply in replies for claim in reply.json()["claims"].get("P856", [])
                 if claim.get("rank") != "deprecated" and "datavalue" in claim["mainsnak"]
             }
         except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             return frozenset()  # not kept: the next question may have more luck
-        found = self._known[key] = frozenset(h for h in hosts if "." in h and site(h) not in SHARED and h not in SHARED)
+        found = frozenset(h for h in hosts if "." in h and site(h) not in SHARED and h not in SHARED)
+        if not found:
+            return found
+        self._known[key] = found
         if len(self._known) > 2000:
             self._known.popitem(last=False)
         return found

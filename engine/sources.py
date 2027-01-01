@@ -26,6 +26,13 @@ from .owners import Owners
 from .registers import BROWSER, Registers
 
 AGENT = {"User-Agent": "AgentSearch/0.1 (search engine)"}
+WIKI_AGENT = "AgentSearch/0.1 (https://github.com/A-shlesh/Flame-search)"  # it refuses apps that don't say who they are
+
+
+async def _say_who(request: httpx.Request) -> None:
+    """Only the encyclopedia and its data are told which project is asking."""
+    if request.url.host.endswith((".wikipedia.org", ".wikidata.org")):
+        request.headers["User-Agent"] = WIKI_AGENT
 
 
 HEDGE_S = 1.5  # how long a register has before the paid search starts as well
@@ -199,7 +206,8 @@ class WithSources:
     def __init__(self, web, transport: httpx.AsyncBaseTransport | None = None):
         self.web = web
         self._client = httpx.AsyncClient(
-            transport=transport, timeout=EXTRA_S, headers=AGENT, trust_env=False, follow_redirects=False)
+            transport=transport, timeout=EXTRA_S, headers=AGENT, trust_env=False, follow_redirects=False,
+            event_hooks={"request": [_say_who]})
         self._guarded = None if transport else GuardedClient(frozenset(), HEDGE_S)
         self._registers = Registers(self._client)
         self._owners = Owners(self._client)
