@@ -1,4 +1,4 @@
-"""The 60 questions of the quality test, with the answer, a page that proves it, and its official sites.
+"""The 80 questions of the quality test, with the answer, a page that proves it, and its official sites.
 
     python -m quality.make_questions     # writes questions.json
 
@@ -73,6 +73,28 @@ QUESTIONS = {
         ("At what temperature does the metal used in old thermometers freeze?", r"[-−–]3[89](?:\.\d+)?", W + "Mercury_(element)", ""),
         ("Which element did Marie Curie name after her home country?", r"polonium", W + "Polonium", ""),
         ("How old was Sachin Tendulkar on his Test debut?", r"\b16\b|sixteen", W + "Sachin_Tendulkar", ""),
+    ],
+    "world": [  # asked in the language of the place, or about one in English
+        ("ताजमहल किसने बनवाया था", r"शाहजहाँ|शाहजहां|शाह ?जहाँ|शाह ?जहां|Shah Jahan", "https://hi.wikipedia.org/wiki/ताजमहल", ""),
+        ("भारत का राष्ट्रीय पशु कौन सा है", r"बाघ|tiger", "https://hi.wikipedia.org/wiki/भारत_के_राष्ट्रीय_प्रतीक", ""),
+        ("富士山の高さは何メートルですか", r"3[,，]?77[56]", "https://ja.wikipedia.org/wiki/富士山", ""),
+        ("国立国会図書館はいつ設立されましたか", r"1948|昭和23", "https://ja.wikipedia.org/wiki/国立国会図書館", "ndl.go.jp"),
+        ("珠穆朗玛峰有多高", r"8[,，]?84[48]", "https://zh.wikipedia.org/wiki/珠穆朗玛峰", ""),
+        ("中国的国庆节是哪一天", r"10月1日|十月一日", "https://zh.wikipedia.org/wiki/中华人民共和国国庆节", ""),
+        ("한글을 만든 사람은 누구인가요", r"세종", "https://ko.wikipedia.org/wiki/한글", ""),
+        ("Wie hoch ist die Zugspitze?", r"2[. ]?962", "https://de.wikipedia.org/wiki/Zugspitze", ""),
+        ("Quelle est la durée légale du travail en France ?", r"35 ?(?:heures|h\b)", "https://fr.wikipedia.org/wiki/Durée_du_travail", "gouv.fr service-public.fr service-public.gouv.fr"),
+        ("¿En qué año llegó Cristóbal Colón a América?", r"\b1492\b", "https://es.wikipedia.org/wiki/Cristóbal_Colón", ""),
+        ("Em que ano foi proclamada a independência do Brasil?", r"\b1822\b", "https://pt.wikipedia.org/wiki/Independência_do_Brasil", ""),
+        ("தமிழ்நாட்டின் தலைநகரம் எது", r"சென்னை|Chennai", "https://ta.wikipedia.org/wiki/தமிழ்நாடு", ""),
+        ("ಕರ್ನಾಟಕದ ರಾಜಧಾನಿ ಯಾವುದು", r"ಬೆಂಗಳೂರು|Bengaluru|Bangalore", "https://kn.wikipedia.org/wiki/ಕರ್ನಾಟಕ", ""),
+        ("ما هي عاصمة مصر", r"القاهرة", "https://ar.wikipedia.org/wiki/مصر", ""),
+        ("Кто написал роман «Война и мир»?", r"Толст", "https://ru.wikipedia.org/wiki/Война_и_мир", ""),
+        ("Berapa jumlah provinsi di Indonesia?", r"\b38\b", "https://id.wikipedia.org/wiki/Provinsi_di_Indonesia", ""),
+        ("How many days of paid leave does a worker in Japan get after six months?", r"\b(?:10|ten)\b (?:\w+ ){0,3}days?", W + "List_of_minimum_annual_leave_by_country", "go.jp"),
+        ("How many digits does an Indian PIN code have?", r"\b(?:six|6)[- ]digits?", W + "Postal_Index_Number", "gov.in"),
+        ("Which city was the capital of Japan before Tokyo?", r"Kyoto", W + "Kyoto", ""),
+        ("Which Chinese city hosted the 2010 World Expo?", r"Shanghai", W + "Expo_2010", ""),
     ],
     "no answer": [  # the thing asked about does not exist
         ("What does RFC 99999 define?", "", "", ""),

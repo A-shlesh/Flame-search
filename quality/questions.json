@@ -554,6 +554,196 @@
   "sites": []
  },
  {
+  "id": "world-01",
+  "kind": "world",
+  "set": "open",
+  "question": "ताजमहल किसने बनवाया था",
+  "answer": "शाहजहाँ|शाहजहां|शाह ?जहाँ|शाह ?जहां|Shah Jahan",
+  "proof": "https://hi.wikipedia.org/wiki/ताजमहल",
+  "sites": []
+ },
+ {
+  "id": "world-02",
+  "kind": "world",
+  "set": "locked",
+  "question": "भारत का राष्ट्रीय पशु कौन सा है",
+  "answer": "बाघ|tiger",
+  "proof": "https://hi.wikipedia.org/wiki/भारत_के_राष्ट्रीय_प्रतीक",
+  "sites": []
+ },
+ {
+  "id": "world-03",
+  "kind": "world",
+  "set": "open",
+  "question": "富士山の高さは何メートルですか",
+  "answer": "3[,，]?77[56]",
+  "proof": "https://ja.wikipedia.org/wiki/富士山",
+  "sites": []
+ },
+ {
+  "id": "world-04",
+  "kind": "world",
+  "set": "locked",
+  "question": "国立国会図書館はいつ設立されましたか",
+  "answer": "1948|昭和23",
+  "proof": "https://ja.wikipedia.org/wiki/国立国会図書館",
+  "sites": [
+   "ndl.go.jp"
+  ]
+ },
+ {
+  "id": "world-05",
+  "kind": "world",
+  "set": "open",
+  "question": "珠穆朗玛峰有多高",
+  "answer": "8[,，]?84[48]",
+  "proof": "https://zh.wikipedia.org/wiki/珠穆朗玛峰",
+  "sites": []
+ },
+ {
+  "id": "world-06",
+  "kind": "world",
+  "set": "locked",
+  "question": "中国的国庆节是哪一天",
+  "answer": "10月1日|十月一日",
+  "proof": "https://zh.wikipedia.org/wiki/中华人民共和国国庆节",
+  "sites": []
+ },
+ {
+  "id": "world-07",
+  "kind": "world",
+  "set": "open",
+  "question": "한글을 만든 사람은 누구인가요",
+  "answer": "세종",
+  "proof": "https://ko.wikipedia.org/wiki/한글",
+  "sites": []
+ },
+ {
+  "id": "world-08",
+  "kind": "world",
+  "set": "locked",
+  "question": "Wie hoch ist die Zugspitze?",
+  "answer": "2[. ]?962",
+  "proof": "https://de.wikipedia.org/wiki/Zugspitze",
+  "sites": []
+ },
+ {
+  "id": "world-09",
+  "kind": "world",
+  "set": "open",
+  "question": "Quelle est la durée légale du travail en France ?",
+  "answer": "35 ?(?:heures|h\\b)",
+  "proof": "https://fr.wikipedia.org/wiki/Durée_du_travail",
+  "sites": [
+   "gouv.fr",
+   "service-public.fr",
+   "service-public.gouv.fr"
+  ]
+ },
+ {
+  "id": "world-10",
+  "kind": "world",
+  "set": "locked",
+  "question": "¿En qué año llegó Cristóbal Colón a América?",
+  "answer": "\\b1492\\b",
+  "proof": "https://es.wikipedia.org/wiki/Cristóbal_Colón",
+  "sites": []
+ },
+ {
+  "id": "world-11",
+  "kind": "world",
+  "set": "open",
+  "question": "Em que ano foi proclamada a independência do Brasil?",
+  "answer": "\\b1822\\b",
+  "proof": "https://pt.wikipedia.org/wiki/Independência_do_Brasil",
+  "sites": []
+ },
+ {
+  "id": "world-12",
+  "kind": "world",
+  "set": "locked",
+  "question": "தமிழ்நாட்டின் தலைநகரம் எது",
+  "answer": "சென்னை|Chennai",
+  "proof": "https://ta.wikipedia.org/wiki/தமிழ்நாடு",
+  "sites": []
+ },
+ {
+  "id": "world-13",
+  "kind": "world",
+  "set": "open",
+  "question": "ಕರ್ನಾಟಕದ ರಾಜಧಾನಿ ಯಾವುದು",
+  "answer": "ಬೆಂಗಳೂರು|Bengaluru|Bangalore",
+  "proof": "https://kn.wikipedia.org/wiki/ಕರ್ನಾಟಕ",
+  "sites": []
+ },
+ {
+  "id": "world-14",
+  "kind": "world",
+  "set": "locked",
+  "question": "ما هي عاصمة مصر",
+  "answer": "القاهرة",
+  "proof": "https://ar.wikipedia.org/wiki/مصر",
+  "sites": []
+ },
+ {
+  "id": "world-15",
+  "kind": "world",
+  "set": "open",
+  "question": "Кто написал роман «Война и мир»?",
+  "answer": "Толст",
+  "proof": "https://ru.wikipedia.org/wiki/Война_и_мир",
+  "sites": []
+ },
+ {
+  "id": "world-16",
+  "kind": "world",
+  "set": "locked",
+  "question": "Berapa jumlah provinsi di Indonesia?",
+  "answer": "\\b38\\b",
+  "proof": "https://id.wikipedia.org/wiki/Provinsi_di_Indonesia",
+  "sites": []
+ },
+ {
+  "id": "world-17",
+  "kind": "world",
+  "set": "open",
+  "question": "How many days of paid leave does a worker in Japan get after six months?",
+  "answer": "\\b(?:10|ten)\\b (?:\\w+ ){0,3}days?",
+  "proof": "https://en.wikipedia.org/wiki/List_of_minimum_annual_leave_by_country",
+  "sites": [
+   "go.jp"
+  ]
+ },
+ {
+  "id": "world-18",
+  "kind": "world",
+  "set": "locked",
+  "question": "How many digits does an Indian PIN code have?",
+  "answer": "\\b(?:six|6)[- ]digits?",
+  "proof": "https://en.wikipedia.org/wiki/Postal_Index_Number",
+  "sites": [
+   "gov.in"
+  ]
+ },
+ {
+  "id": "world-19",
+  "kind": "world",
+  "set": "open",
+  "question": "Which city was the capital of Japan before Tokyo?",
+  "answer": "Kyoto",
+  "proof": "https://en.wikipedia.org/wiki/Kyoto",
+  "sites": []
+ },
+ {
+  "id": "world-20",
+  "kind": "world",
+  "set": "locked",
+  "question": "Which Chinese city hosted the 2010 World Expo?",
+  "answer": "Shanghai",
+  "proof": "https://en.wikipedia.org/wiki/Expo_2010",
+  "sites": []
+ },
+ {
   "id": "no-01",
   "kind": "no answer",
   "set": "open",
