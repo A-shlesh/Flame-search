@@ -116,6 +116,7 @@ def _names(row: str) -> list[set[str]]:
     found = []
     for cell in row.split(" | "):
         words = _words(ASIDE.sub(" ", cell)) or _words(cell)
+        words = words - {"total"} or words  # "Total net revenues" is what "net revenues" asks for
         if len(words) <= NAME_WORDS and any(
             re.search(r"[^\W\d_]", word) and not _is_date_word(word) and word not in PERIOD for word in words
         ):

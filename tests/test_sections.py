@@ -522,3 +522,9 @@ def test_the_version_at_the_top_of_a_proposal_is_shown():
 def test_a_short_page_lists_all_its_sections(reader):
     parts = [section(f"s{n}", f"Part {n}", f"Fact {n} about the harbour shop and its malt. " * 6, "Shop") for n in range(6)]
     assert len(outline(rerank.score_slices(parts, "harbour shop malt", "Shop"), "harbour shop malt", "Shop", parts)) == 6
+
+
+def test_a_total_row_answers_a_question_that_does_not_say_total():
+    rows = ["Cups | 4 | 3", "Total net revenues | 35 | 32", "Costs | 9 | 8"]
+    assert list(named_rows(rows, "Fern Coffee net revenues fiscal 2023")) == [1]
+    assert list(named_rows(rows, "Fern Coffee total net revenues")) == [1]
