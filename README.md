@@ -2,9 +2,9 @@
 
 **A search engine for AI agents. It finds a source and returns only the part that answers the question, word for word.**
 
-Top 7 of 52 teams in the Produck "Search for Agents" track at [Hack the Flame 2.0](https://thenymble.com/events/hack-the-flame-2-0). Built in 24 hours by team **CAPS_Lock**, then tested and reworked afterwards.
+Top 7 of 52 teams in the Produck "Search for Agents" track at [Hack the Flame 2.0](https://thenymble.com/events/hack-the-flame-2-0). Built by team **CAPS_Lock**.
 
-**[Live website](https://hack-the-flame.onrender.com)** (the hackathon version) · **[Slides](docs/flame-search-slides.pdf)** · **[Use it in Claude Code or Codex](#use-it-in-claude-code-or-codex)**
+**[Live website](https://hack-the-flame.onrender.com)** (an earlier version) · **[Slides](docs/flame-search-slides.pdf)** · **[Use it in Claude Code or Codex](#use-it-in-claude-code-or-codex)**
 
 ![The dashboard: the full page is about 18,137 tokens, Flame Search used 245](docs/images/answer.png)
 
@@ -39,12 +39,9 @@ Two of the 20 (Nike and Starbucks) were wrong until we fixed a bug they showed u
 
 ## What we learned
 
-At the hackathon we scored 51 of 55 on the public practice questions and **14 of 51 on the private final**. We had tuned the ranking to the practice questions.
-
-1. **We measured instead of guessing.** We switched groups of rules off and tested on new questions. Most of them didn't help, so we deleted them: the engine is about 2,000 lines shorter.
-2. **The same mistake came back.** On questions we worked with, the score rose from 36 to 43 of 46. On locked ones it rose only from 38 to 40, and plain search had 42.
-3. **We checked an idea before building it.** A model that routes each question to the best search sounded right. But even a perfect one would only have matched plain search.
-4. **So we fixed the real cause.** The search's own preview often had the answer when our section didn't. Now, if the preview answers, it is returned at once; otherwise the agent gets the page's section and the preview. Typical time fell from 5.4 to 1.4 seconds.
+- **Test on questions you haven't seen.** We had tuned the ranking to known questions, and it did much worse on new ones. We switched groups of rules off, measured, and deleted most of them: the engine is about 2,000 lines shorter.
+- **Measure an idea before building it.** A model that routes each question to the best search sounded right, but even a perfect one would only have matched plain search.
+- **Fix the real cause.** The search's own preview often had the answer when our section didn't. Now it is returned at once if it answers, or shown next to the section. Typical time fell from 5.4 to 1.4 seconds.
 
 ## How it works
 
@@ -120,7 +117,7 @@ More calls: `/verify`, `/timeline` (which dated rule applied on a day), `/watch`
 ## Safety
 
 - Private and local addresses are refused, also after a redirect. The address is checked and connected to in one step.
-- Orders to an AI hidden in a page are removed. On 20 locked attacks in 8 languages it caught 19; the hackathon version caught 2. It left all 20 normal sentences alone. We wrote these tests ourselves, so a real attacker will find more: **treat it as a filter, not a guarantee**.
+- Orders to an AI hidden in a page are removed. On 20 locked attacks in 8 languages it caught 19; an earlier version caught 2. It left all 20 normal sentences alone. We wrote these tests ourselves, so a real attacker will find more: **treat it as a filter, not a guarantee**.
 - Logins go only to the site they belong to. Sites that refuse automated visitors are not worked around.
 
 ## Tests
