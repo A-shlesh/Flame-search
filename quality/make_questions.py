@@ -1,4 +1,4 @@
-"""The 98 questions of the quality test, with the answer, a page that proves it, and its official sites.
+"""The questions of the quality test, with the answer, a page that proves it, and its official sites.
 
     python -m quality.make_questions     # writes questions.json
 
@@ -127,12 +127,97 @@ QUESTIONS = {
 }
 
 
+# A second round, written after the locked half above was used up. All of it is locked.
+SECOND = {
+    "everyday 2": [
+        ("What is the largest desert in the world?", r"Antarctic", W + "Desert", ""),
+        ("Who invented the World Wide Web?", r"Berners-Lee", W + "World_Wide_Web", ""),
+        ("how many time zones does russia have", r"\b(?:11|eleven)\b", W + "Time_in_Russia", ""),
+        ("What is the chemical formula of table salt?", r"NaCl", W + "Sodium_chloride", ""),
+        ("Who was the first woman to win a Nobel Prize?", r"Marie Curie|Skłodowska", W + "Marie_Curie", ""),
+        ("Which ocean is the deepest?", r"Pacific", W + "Pacific_Ocean", ""),
+        ("How many hearts does an octopus have?", r"\b(?:three|3)\b", W + "Octopus", ""),
+        ("What is the smallest country in the world?", r"Vatican", W + "Vatican_City", ""),
+        ("when did the titanic sink", r"1912", W + "Titanic", ""),
+        ("Who wrote Wings of Fire, the autobiography?", r"Kalam", W + "Wings_of_Fire_(autobiography)", ""),
+    ],
+    "daily life 2": [
+        ("Who captained India in the 2011 Cricket World Cup?", r"Dhoni", W + "2011_Cricket_World_Cup", ""),
+        ("how many balls in an over in cricket", r"\b(?:six|6)\b", W + "Over_(cricket)", ""),
+        ("Who played Iron Man in the Marvel films?", r"Downey", W + "Iron_Man_(2008_film)", ""),
+        ("Who directed the film Lagaan?", r"Gowariker", W + "Lagaan", ""),
+        ("what is paneer made from", r"milk", W + "Paneer", ""),
+        ("Which company makes the PlayStation?", r"Sony", W + "PlayStation", ""),
+        ("How long should you brush your teeth?", r"(?:two|2)[- ]minutes?", W + "Tooth_brushing", ""),
+        ("Who composed the music for the film Roja?", r"Rahman", W + "Roja_(film)", ""),
+        ("In which sport is the Thomas Cup played?", r"badminton", W + "Thomas_Cup", ""),
+        ("How many strings does a violin have?", r"\b(?:four|4)\b", W + "Violin", ""),
+        ("how many players in a football team on the field", r"\b(?:11|eleven)\b", W + "Association_football", ""),
+        ("Who won the men's 100 metres at the 2024 Olympics?", r"Lyles", W + "Athletics_at_the_2024_Summer_Olympics_–_Men's_100_metres", ""),
+    ],
+    "india 2": [
+        ("What is the helpline number for cyber crime in India?", r"\b1930\b", W + "Indian_Cyber_Crime_Coordination_Centre", "gov.in nic.in"),
+        ("In which year did India adopt its constitution?", r"\b1949\b", W + "Constitution_of_India", "gov.in nic.in"),
+        ("How many High Courts are there in India?", r"\b25\b", W + "List_of_high_courts_in_India", "gov.in nic.in"),
+        ("What is the emergency number in India?", r"\b112\b", W + "112_(emergency_telephone_number)", "gov.in nic.in"),
+        ("Which river does the Tungabhadra join?", r"Krishna", W + "Tungabhadra_River", ""),
+        ("Who was the first Governor General of independent India?", r"Mountbatten", W + "Governor-General_of_India", ""),
+        ("What does UPI stand for?", r"Unified Payments Interface", W + "Unified_Payments_Interface", "npci.org.in rbi.org.in"),
+        ("Where is the headquarters of ISRO?", r"Bengaluru|Bangalore", W + "ISRO", "isro.gov.in"),
+    ],
+    "official 2": [
+        ("What HTTP status code means Too Many Requests?", r"\b429\b", "https://www.rfc-editor.org/rfc/rfc6585.html", "rfc-editor.org ietf.org iana.org"),
+        ("How long is a UUID in bits?", r"\b128\b", "https://www.rfc-editor.org/rfc/rfc9562.html", "rfc-editor.org ietf.org"),
+        ("Apple total net sales fiscal 2022", r"394[.,]3", "https://www.apple.com/newsroom/2022/10/apple-reports-fourth-quarter-results/", "sec.gov apple.com"),
+        ("Starbucks net revenues fiscal 2023", r"35[.,]9|36\.0", W + "Starbucks", "sec.gov starbucks.com"),
+        ("At what temperature should a fridge be kept, according to the FDA?", r"\b40\b", "https://www.fda.gov/consumers/consumer-updates/are-you-storing-food-safely", "fda.gov usda.gov foodsafety.gov"),
+        ("How many member states does the European Union have?", r"\b27\b", W + "European_Union", "europa.eu"),
+        ("How many members does the United Nations have?", r"\b193\b", W + "Member_states_of_the_United_Nations", "un.org"),
+        ("What did Miranda v. Arizona require the police to do?", r"right to remain silent|warn", W + "Miranda_v._Arizona", "cornell.edu uscourts.gov supremecourt.gov loc.gov justia.com"),
+    ],
+    "technical 2": [
+        ("default port of mysql", r"\b3306\b", W + "List_of_TCP_and_UDP_port_numbers", "mysql.com oracle.com"),
+        ("What does the chmod 755 permission mean?", r"rwxr-xr-x|owner", W + "Chmod", ""),
+        ("Which Python function returns the length of a list?", r"len\(|\blen\b", "https://docs.python.org/3/library/functions.html", "python.org"),
+        ("maximum value of a signed 32 bit integer", r"2[, ]?147[, ]?483[, ]?647", W + "2,147,483,647", ""),
+        ("Which git command shows who changed each line of a file?", r"git blame", "https://git-scm.com/docs/git-blame", "git-scm.com"),
+        ("What is the default isolation level in PostgreSQL?", r"read committed", "https://www.postgresql.org/docs/current/transaction-iso.html", "postgresql.org"),
+    ],
+    "world 2": [
+        ("भारत के पहले प्रधानमंत्री कौन थे", r"नेहरू|Nehru", "https://hi.wikipedia.org/wiki/जवाहरलाल_नेहरू", ""),
+        ("日本で一番高い建物は何ですか", r"麻布台ヒルズ|東京スカイツリー|あべのハルカス", "https://ja.wikipedia.org/wiki/麻布台ヒルズ森JPタワー", ""),
+        ("日本の首相官邸はどこにありますか", r"永田町|千代田区", "https://ja.wikipedia.org/wiki/総理大臣官邸", "kantei.go.jp"),
+        ("长城有多长", r"21[,，]?196|8[,，]?851|6[,，]?[37]00", "https://zh.wikipedia.org/wiki/长城", ""),
+        ("谁写了《红楼梦》", r"曹雪芹", "https://zh.wikipedia.org/wiki/红楼梦", ""),
+        ("대한민국의 수도는 어디인가요", r"서울", "https://ko.wikipedia.org/wiki/대한민국", ""),
+        ("Wer hat die Relativitätstheorie entwickelt?", r"Einstein", "https://de.wikipedia.org/wiki/Relativitätstheorie", ""),
+        ("¿Quién escribió Don Quijote de la Mancha?", r"Cervantes", "https://es.wikipedia.org/wiki/Don_Quijote_de_la_Mancha", ""),
+        ("ಕನ್ನಡದ ಮೊದಲ ಜ್ಞಾನಪೀಠ ಪ್ರಶಸ್ತಿ ಪಡೆದವರು ಯಾರು", r"ಕುವೆಂಪು|Kuvempu", "https://kn.wikipedia.org/wiki/ಕುವೆಂಪು", ""),
+        ("இந்தியாவின் தேசிய பறவை எது", r"மயில்|peacock", "https://ta.wikipedia.org/wiki/மயில்", ""),
+    ],
+    "no answer 2": [
+        ("Who was the King of India in 2015?", "", "", ""),
+        ("What does RFC 88888 define?", "", "", ""),
+        ("How many people live on the Moon?", "", "", ""),
+        ("Who won the 1950 IPL final?", "", "", ""),
+        ("What is the capital city of the Pacific Ocean?", "", "", ""),
+        ("Infosys revenue in fiscal year 2045", "", "", ""),
+    ],
+}
+
 def rows() -> list[dict]:
     found = []
     for kind, items in QUESTIONS.items():
         for number, (question, answer, proof, sites) in enumerate(items):
             found.append({
                 "id": f"{kind.split()[0]}-{number + 1:02}", "kind": kind, "set": "locked" if number % 2 else "open",
+                "question": question, "answer": answer, "proof": proof, "sites": sites.split(),
+            })
+    for kind, items in SECOND.items():
+        name = kind.removesuffix(" 2")
+        for number, (question, answer, proof, sites) in enumerate(items):
+            found.append({
+                "id": f"{name.split()[0]}2-{number + 1:02}", "kind": name, "set": "second",
                 "question": question, "answer": answer, "proof": proof, "sites": sites.split(),
             })
     return found

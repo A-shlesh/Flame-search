@@ -958,5 +958,600 @@
   "answer": "",
   "proof": "",
   "sites": []
+ },
+ {
+  "id": "everyday2-01",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the largest desert in the world?",
+  "answer": "Antarctic",
+  "proof": "https://en.wikipedia.org/wiki/Desert",
+  "sites": []
+ },
+ {
+  "id": "everyday2-02",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who invented the World Wide Web?",
+  "answer": "Berners-Lee",
+  "proof": "https://en.wikipedia.org/wiki/World_Wide_Web",
+  "sites": []
+ },
+ {
+  "id": "everyday2-03",
+  "kind": "everyday",
+  "set": "second",
+  "question": "how many time zones does russia have",
+  "answer": "\\b(?:11|eleven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Time_in_Russia",
+  "sites": []
+ },
+ {
+  "id": "everyday2-04",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the chemical formula of table salt?",
+  "answer": "NaCl",
+  "proof": "https://en.wikipedia.org/wiki/Sodium_chloride",
+  "sites": []
+ },
+ {
+  "id": "everyday2-05",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who was the first woman to win a Nobel Prize?",
+  "answer": "Marie Curie|Skłodowska",
+  "proof": "https://en.wikipedia.org/wiki/Marie_Curie",
+  "sites": []
+ },
+ {
+  "id": "everyday2-06",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Which ocean is the deepest?",
+  "answer": "Pacific",
+  "proof": "https://en.wikipedia.org/wiki/Pacific_Ocean",
+  "sites": []
+ },
+ {
+  "id": "everyday2-07",
+  "kind": "everyday",
+  "set": "second",
+  "question": "How many hearts does an octopus have?",
+  "answer": "\\b(?:three|3)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Octopus",
+  "sites": []
+ },
+ {
+  "id": "everyday2-08",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the smallest country in the world?",
+  "answer": "Vatican",
+  "proof": "https://en.wikipedia.org/wiki/Vatican_City",
+  "sites": []
+ },
+ {
+  "id": "everyday2-09",
+  "kind": "everyday",
+  "set": "second",
+  "question": "when did the titanic sink",
+  "answer": "1912",
+  "proof": "https://en.wikipedia.org/wiki/Titanic",
+  "sites": []
+ },
+ {
+  "id": "everyday2-10",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who wrote Wings of Fire, the autobiography?",
+  "answer": "Kalam",
+  "proof": "https://en.wikipedia.org/wiki/Wings_of_Fire_(autobiography)",
+  "sites": []
+ },
+ {
+  "id": "daily2-01",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who captained India in the 2011 Cricket World Cup?",
+  "answer": "Dhoni",
+  "proof": "https://en.wikipedia.org/wiki/2011_Cricket_World_Cup",
+  "sites": []
+ },
+ {
+  "id": "daily2-02",
+  "kind": "daily life",
+  "set": "second",
+  "question": "how many balls in an over in cricket",
+  "answer": "\\b(?:six|6)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Over_(cricket)",
+  "sites": []
+ },
+ {
+  "id": "daily2-03",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who played Iron Man in the Marvel films?",
+  "answer": "Downey",
+  "proof": "https://en.wikipedia.org/wiki/Iron_Man_(2008_film)",
+  "sites": []
+ },
+ {
+  "id": "daily2-04",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who directed the film Lagaan?",
+  "answer": "Gowariker",
+  "proof": "https://en.wikipedia.org/wiki/Lagaan",
+  "sites": []
+ },
+ {
+  "id": "daily2-05",
+  "kind": "daily life",
+  "set": "second",
+  "question": "what is paneer made from",
+  "answer": "milk",
+  "proof": "https://en.wikipedia.org/wiki/Paneer",
+  "sites": []
+ },
+ {
+  "id": "daily2-06",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Which company makes the PlayStation?",
+  "answer": "Sony",
+  "proof": "https://en.wikipedia.org/wiki/PlayStation",
+  "sites": []
+ },
+ {
+  "id": "daily2-07",
+  "kind": "daily life",
+  "set": "second",
+  "question": "How long should you brush your teeth?",
+  "answer": "(?:two|2)[- ]minutes?",
+  "proof": "https://en.wikipedia.org/wiki/Tooth_brushing",
+  "sites": []
+ },
+ {
+  "id": "daily2-08",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who composed the music for the film Roja?",
+  "answer": "Rahman",
+  "proof": "https://en.wikipedia.org/wiki/Roja_(film)",
+  "sites": []
+ },
+ {
+  "id": "daily2-09",
+  "kind": "daily life",
+  "set": "second",
+  "question": "In which sport is the Thomas Cup played?",
+  "answer": "badminton",
+  "proof": "https://en.wikipedia.org/wiki/Thomas_Cup",
+  "sites": []
+ },
+ {
+  "id": "daily2-10",
+  "kind": "daily life",
+  "set": "second",
+  "question": "How many strings does a violin have?",
+  "answer": "\\b(?:four|4)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Violin",
+  "sites": []
+ },
+ {
+  "id": "daily2-11",
+  "kind": "daily life",
+  "set": "second",
+  "question": "how many players in a football team on the field",
+  "answer": "\\b(?:11|eleven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Association_football",
+  "sites": []
+ },
+ {
+  "id": "daily2-12",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who won the men's 100 metres at the 2024 Olympics?",
+  "answer": "Lyles",
+  "proof": "https://en.wikipedia.org/wiki/Athletics_at_the_2024_Summer_Olympics_–_Men's_100_metres",
+  "sites": []
+ },
+ {
+  "id": "india2-01",
+  "kind": "india",
+  "set": "second",
+  "question": "What is the helpline number for cyber crime in India?",
+  "answer": "\\b1930\\b",
+  "proof": "https://en.wikipedia.org/wiki/Indian_Cyber_Crime_Coordination_Centre",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-02",
+  "kind": "india",
+  "set": "second",
+  "question": "In which year did India adopt its constitution?",
+  "answer": "\\b1949\\b",
+  "proof": "https://en.wikipedia.org/wiki/Constitution_of_India",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-03",
+  "kind": "india",
+  "set": "second",
+  "question": "How many High Courts are there in India?",
+  "answer": "\\b25\\b",
+  "proof": "https://en.wikipedia.org/wiki/List_of_high_courts_in_India",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-04",
+  "kind": "india",
+  "set": "second",
+  "question": "What is the emergency number in India?",
+  "answer": "\\b112\\b",
+  "proof": "https://en.wikipedia.org/wiki/112_(emergency_telephone_number)",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-05",
+  "kind": "india",
+  "set": "second",
+  "question": "Which river does the Tungabhadra join?",
+  "answer": "Krishna",
+  "proof": "https://en.wikipedia.org/wiki/Tungabhadra_River",
+  "sites": []
+ },
+ {
+  "id": "india2-06",
+  "kind": "india",
+  "set": "second",
+  "question": "Who was the first Governor General of independent India?",
+  "answer": "Mountbatten",
+  "proof": "https://en.wikipedia.org/wiki/Governor-General_of_India",
+  "sites": []
+ },
+ {
+  "id": "india2-07",
+  "kind": "india",
+  "set": "second",
+  "question": "What does UPI stand for?",
+  "answer": "Unified Payments Interface",
+  "proof": "https://en.wikipedia.org/wiki/Unified_Payments_Interface",
+  "sites": [
+   "npci.org.in",
+   "rbi.org.in"
+  ]
+ },
+ {
+  "id": "india2-08",
+  "kind": "india",
+  "set": "second",
+  "question": "Where is the headquarters of ISRO?",
+  "answer": "Bengaluru|Bangalore",
+  "proof": "https://en.wikipedia.org/wiki/ISRO",
+  "sites": [
+   "isro.gov.in"
+  ]
+ },
+ {
+  "id": "official2-01",
+  "kind": "official",
+  "set": "second",
+  "question": "What HTTP status code means Too Many Requests?",
+  "answer": "\\b429\\b",
+  "proof": "https://www.rfc-editor.org/rfc/rfc6585.html",
+  "sites": [
+   "rfc-editor.org",
+   "ietf.org",
+   "iana.org"
+  ]
+ },
+ {
+  "id": "official2-02",
+  "kind": "official",
+  "set": "second",
+  "question": "How long is a UUID in bits?",
+  "answer": "\\b128\\b",
+  "proof": "https://www.rfc-editor.org/rfc/rfc9562.html",
+  "sites": [
+   "rfc-editor.org",
+   "ietf.org"
+  ]
+ },
+ {
+  "id": "official2-03",
+  "kind": "official",
+  "set": "second",
+  "question": "Apple total net sales fiscal 2022",
+  "answer": "394[.,]3",
+  "proof": "https://www.apple.com/newsroom/2022/10/apple-reports-fourth-quarter-results/",
+  "sites": [
+   "sec.gov",
+   "apple.com"
+  ]
+ },
+ {
+  "id": "official2-04",
+  "kind": "official",
+  "set": "second",
+  "question": "Starbucks net revenues fiscal 2023",
+  "answer": "35[.,]9|36\\.0",
+  "proof": "https://en.wikipedia.org/wiki/Starbucks",
+  "sites": [
+   "sec.gov",
+   "starbucks.com"
+  ]
+ },
+ {
+  "id": "official2-05",
+  "kind": "official",
+  "set": "second",
+  "question": "At what temperature should a fridge be kept, according to the FDA?",
+  "answer": "\\b40\\b",
+  "proof": "https://www.fda.gov/consumers/consumer-updates/are-you-storing-food-safely",
+  "sites": [
+   "fda.gov",
+   "usda.gov",
+   "foodsafety.gov"
+  ]
+ },
+ {
+  "id": "official2-06",
+  "kind": "official",
+  "set": "second",
+  "question": "How many member states does the European Union have?",
+  "answer": "\\b27\\b",
+  "proof": "https://en.wikipedia.org/wiki/European_Union",
+  "sites": [
+   "europa.eu"
+  ]
+ },
+ {
+  "id": "official2-07",
+  "kind": "official",
+  "set": "second",
+  "question": "How many members does the United Nations have?",
+  "answer": "\\b193\\b",
+  "proof": "https://en.wikipedia.org/wiki/Member_states_of_the_United_Nations",
+  "sites": [
+   "un.org"
+  ]
+ },
+ {
+  "id": "official2-08",
+  "kind": "official",
+  "set": "second",
+  "question": "What did Miranda v. Arizona require the police to do?",
+  "answer": "right to remain silent|warn",
+  "proof": "https://en.wikipedia.org/wiki/Miranda_v._Arizona",
+  "sites": [
+   "cornell.edu",
+   "uscourts.gov",
+   "supremecourt.gov",
+   "loc.gov",
+   "justia.com"
+  ]
+ },
+ {
+  "id": "technical2-01",
+  "kind": "technical",
+  "set": "second",
+  "question": "default port of mysql",
+  "answer": "\\b3306\\b",
+  "proof": "https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers",
+  "sites": [
+   "mysql.com",
+   "oracle.com"
+  ]
+ },
+ {
+  "id": "technical2-02",
+  "kind": "technical",
+  "set": "second",
+  "question": "What does the chmod 755 permission mean?",
+  "answer": "rwxr-xr-x|owner",
+  "proof": "https://en.wikipedia.org/wiki/Chmod",
+  "sites": []
+ },
+ {
+  "id": "technical2-03",
+  "kind": "technical",
+  "set": "second",
+  "question": "Which Python function returns the length of a list?",
+  "answer": "len\\(|\\blen\\b",
+  "proof": "https://docs.python.org/3/library/functions.html",
+  "sites": [
+   "python.org"
+  ]
+ },
+ {
+  "id": "technical2-04",
+  "kind": "technical",
+  "set": "second",
+  "question": "maximum value of a signed 32 bit integer",
+  "answer": "2[, ]?147[, ]?483[, ]?647",
+  "proof": "https://en.wikipedia.org/wiki/2,147,483,647",
+  "sites": []
+ },
+ {
+  "id": "technical2-05",
+  "kind": "technical",
+  "set": "second",
+  "question": "Which git command shows who changed each line of a file?",
+  "answer": "git blame",
+  "proof": "https://git-scm.com/docs/git-blame",
+  "sites": [
+   "git-scm.com"
+  ]
+ },
+ {
+  "id": "technical2-06",
+  "kind": "technical",
+  "set": "second",
+  "question": "What is the default isolation level in PostgreSQL?",
+  "answer": "read committed",
+  "proof": "https://www.postgresql.org/docs/current/transaction-iso.html",
+  "sites": [
+   "postgresql.org"
+  ]
+ },
+ {
+  "id": "world2-01",
+  "kind": "world",
+  "set": "second",
+  "question": "भारत के पहले प्रधानमंत्री कौन थे",
+  "answer": "नेहरू|Nehru",
+  "proof": "https://hi.wikipedia.org/wiki/जवाहरलाल_नेहरू",
+  "sites": []
+ },
+ {
+  "id": "world2-02",
+  "kind": "world",
+  "set": "second",
+  "question": "日本で一番高い建物は何ですか",
+  "answer": "麻布台ヒルズ|東京スカイツリー|あべのハルカス",
+  "proof": "https://ja.wikipedia.org/wiki/麻布台ヒルズ森JPタワー",
+  "sites": []
+ },
+ {
+  "id": "world2-03",
+  "kind": "world",
+  "set": "second",
+  "question": "日本の首相官邸はどこにありますか",
+  "answer": "永田町|千代田区",
+  "proof": "https://ja.wikipedia.org/wiki/総理大臣官邸",
+  "sites": [
+   "kantei.go.jp"
+  ]
+ },
+ {
+  "id": "world2-04",
+  "kind": "world",
+  "set": "second",
+  "question": "长城有多长",
+  "answer": "21[,，]?196|8[,，]?851|6[,，]?[37]00",
+  "proof": "https://zh.wikipedia.org/wiki/长城",
+  "sites": []
+ },
+ {
+  "id": "world2-05",
+  "kind": "world",
+  "set": "second",
+  "question": "谁写了《红楼梦》",
+  "answer": "曹雪芹",
+  "proof": "https://zh.wikipedia.org/wiki/红楼梦",
+  "sites": []
+ },
+ {
+  "id": "world2-06",
+  "kind": "world",
+  "set": "second",
+  "question": "대한민국의 수도는 어디인가요",
+  "answer": "서울",
+  "proof": "https://ko.wikipedia.org/wiki/대한민국",
+  "sites": []
+ },
+ {
+  "id": "world2-07",
+  "kind": "world",
+  "set": "second",
+  "question": "Wer hat die Relativitätstheorie entwickelt?",
+  "answer": "Einstein",
+  "proof": "https://de.wikipedia.org/wiki/Relativitätstheorie",
+  "sites": []
+ },
+ {
+  "id": "world2-08",
+  "kind": "world",
+  "set": "second",
+  "question": "¿Quién escribió Don Quijote de la Mancha?",
+  "answer": "Cervantes",
+  "proof": "https://es.wikipedia.org/wiki/Don_Quijote_de_la_Mancha",
+  "sites": []
+ },
+ {
+  "id": "world2-09",
+  "kind": "world",
+  "set": "second",
+  "question": "ಕನ್ನಡದ ಮೊದಲ ಜ್ಞಾನಪೀಠ ಪ್ರಶಸ್ತಿ ಪಡೆದವರು ಯಾರು",
+  "answer": "ಕುವೆಂಪು|Kuvempu",
+  "proof": "https://kn.wikipedia.org/wiki/ಕುವೆಂಪು",
+  "sites": []
+ },
+ {
+  "id": "world2-10",
+  "kind": "world",
+  "set": "second",
+  "question": "இந்தியாவின் தேசிய பறவை எது",
+  "answer": "மயில்|peacock",
+  "proof": "https://ta.wikipedia.org/wiki/மயில்",
+  "sites": []
+ },
+ {
+  "id": "no2-01",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Who was the King of India in 2015?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-02",
+  "kind": "no answer",
+  "set": "second",
+  "question": "What does RFC 88888 define?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-03",
+  "kind": "no answer",
+  "set": "second",
+  "question": "How many people live on the Moon?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-04",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Who won the 1950 IPL final?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-05",
+  "kind": "no answer",
+  "set": "second",
+  "question": "What is the capital city of the Pacific Ocean?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-06",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Infosys revenue in fiscal year 2045",
+  "answer": "",
+  "proof": "",
+  "sites": []
  }
 ]
