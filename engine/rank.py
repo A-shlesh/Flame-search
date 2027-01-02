@@ -19,9 +19,10 @@ from datetime import date
 from urllib.parse import unquote, urlsplit
 
 from .extract import parse_date, visible_date
-from .match import STOPWORDS, bm25, tokenize
+from .match import STOPWORDS, bm25, lacks_kind, tokenize
 from .models import Candidate, Document, Hit, QueryContext
 from .owners import is_government
+from .registers import FIGURE
 from .search import role_topics
 from .sources import LANGUAGES, certain_pages
 
@@ -34,6 +35,7 @@ class RankedHit:
 
 
 PLACE = 0.5  # the first result of the search gets this much, the second half of it, the third a third
+PLACE_PREVIEW = 1.0  # more when only the search's own passages are compared: the search has seen the whole pages
 WORDS = 0.3  # for the page that shares most with the question; tells "Zone R-3" from "Zone R-1", which the model can't
 REASONS = {  # the model's reading adds 0 to 1, so a reason of 0.3 can't make up for a page that doesn't answer
     "asked edition": 0.4,  # the version or the year in the question
@@ -50,6 +52,9 @@ ROLE = 0.8  # for a page on what the asked job needs, such as prices for finance
 MOST = 3  # results in a reply
 PER_HOST = 5  # many requests at once make a site refuse us
 READ_S = 1.5
+PREVIEWS = 8  # results whose passage is read for a quick answer
+SURE = 0.8  # the model's reading of a passage that answers
+SHARED = 0.5  # or, in a language it can't read, the part of the question's words the passage has
 
 
 # --- trust ---
@@ -259,6 +264,23 @@ async def rank_candidates(found: list[Candidate], context: QueryContext) -> list
     return _shortlist(order_candidates(found, context, readings), found)
 
 
+async def rank_previews(hits: Sequence[Hit], context: QueryContext) -> tuple[list[RankedHit], bool]:
+    """The best results by the search's own passages, without opening a page, and whether the first one answers."""
+    found = [Candidate(hit, None, problem="preview") for hit in hits[:PREVIEWS] if len(hit.snippet) > 80]
+    if not found or context.max_age_days or FIGURE.search(context.query) or certain_pages(context.query):
+        return [], False  # nothing to go by, or the page itself matters: its date, its table, its exact words
+    readings = await asyncio.to_thread(_readings, found, context)
+    results = _shortlist(order_candidates(found, context, readings), found)
+    if not results:
+        return [], False
+    first = results[0].hit
+    place = next(i for i, c in enumerate(found) if c.hit.url == first.url)
+    asked = set(tokenize(context.query)) - STOPWORDS
+    told = asked & set(tokenize(f"{first.title} {first.snippet}"))
+    answers = readings[place] >= SURE if readings else len(told) >= SHARED * len(asked)
+    return results, answers and not lacks_kind(first.snippet, context.query)
+
+
 def _readings(found: list[Candidate], context: QueryContext) -> list[float]:
     """0 to 1 for each page: how well the search's preview or its best passage answers, or [] without the model."""
     from . import rerank  # it is only needed here
@@ -302,12 +324,13 @@ def order_candidates(
         if c.problem == "blocked":
             reasons.append("refused")
             why = "The site refused us. Only the web search's passage can be shown."
-        elif not c.doc:
+        elif not c.doc and c.problem != "preview":
             reasons.append("unread")
             why = "Slow to open: ranked by the search result only."
         role, covers = _role(hit, body, context)
         answers = reading if readings else shared[place] / WORDS
-        score = PLACE / (1 + place) + shared[place] + reading + OFFICIAL * answers * (worth >= 0.9) + role + sum(map(REASONS.get, reasons)) + 9 * (hit.url in known)
+        first = PLACE_PREVIEW if c.problem == "preview" else PLACE
+        score = first / (1 + place) + shared[place] + reading + OFFICIAL * answers * (worth >= 0.9) + role + sum(map(REASONS.get, reasons)) + 9 * (hit.url in known)
         age, note = _age(hit, context)
         ranked.append(((age, score), RankedHit(_titled(hit, c), worth, _short(why if not c.doc else covers or why, WHY - len(note)) + note)))
     return [item for _, item in sorted(ranked, key=lambda pair: pair[0], reverse=True)]

@@ -46,6 +46,8 @@ def test_search_gives_the_passage_and_its_source(agent, site):
     told = json.loads(reply.content[0].text)
     result, = told["results"]
     assert result["url"] == url and result["passage"] and "strangers" in told["about"]
+    deep = json.loads(agent([Hit(url, "Ferry times", "The ferry leaves at nine.")], "search", query="ferry", deep=True).content[0].text)
+    assert deep["results"][0]["from"] == "page"
 
 
 def test_orders_in_a_title_never_reach_the_agent(agent, site):

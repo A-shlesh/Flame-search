@@ -79,6 +79,7 @@ def _name_words(text: str) -> set[str]:
 
 
 ASIDE = re.compile(r"\([^)]*\)|\[[^\]]*\]|[*†‡§]|(?<=[a-zà-ÿ]{3})[A-Z]{3}\b")  # "Japan (JPN)*", "Inventories [4]", "Ana FernFER"
+PERIOD = frozenset("fiscal year quarter month ended total amount".split())  # "Fiscal year 2023" alone names no figure
 NAME_WORDS = 10  # a cell with more words is a description, not a name
 
 
@@ -116,7 +117,7 @@ def _names(row: str) -> list[set[str]]:
     for cell in row.split(" | "):
         words = _words(ASIDE.sub(" ", cell)) or _words(cell)
         if len(words) <= NAME_WORDS and any(
-            re.search(r"[^\W\d_]", word) and not _is_date_word(word) for word in words
+            re.search(r"[^\W\d_]", word) and not _is_date_word(word) and word not in PERIOD for word in words
         ):
             found.append(words)
     return found
@@ -232,6 +233,12 @@ KINDS = [  # what a question asks for, and how a text that holds such an answer 
 def holds_kind(text: str, query: str) -> bool:
     """True if a text has the kind of thing asked for: a year for "when", a number for "how tall"."""
     return any(asks.search(query) and gives.search(text) for asks, gives in KINDS)
+
+
+def lacks_kind(text: str, query: str) -> bool:
+    """True if the question asks for a year, a measure or a number and the text has none."""
+    asked = [gives for asks, gives in KINDS if asks.search(query)]
+    return bool(asked) and not any(gives.search(text) for gives in asked)
 
 
 def line_scores(lines: Sequence[str], query: str) -> list[float]:

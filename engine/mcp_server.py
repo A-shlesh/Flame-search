@@ -3,7 +3,6 @@
     claude mcp add --transport stdio agent-search -- .venv/bin/python -m engine.mcp_server
 """
 
-import asyncio
 import logging
 import sys
 from contextlib import asynccontextmanager
@@ -20,7 +19,7 @@ RULE = (
 )
 GUIDE = (
     "Web search that returns the passage that answers, with its source. Start with `search`. If the passages "
-    "don't answer, call `inspect` on a result's url to see its other sections and `open` to read one. Trust 0.9 and "
+    "don't answer, use deep=true, or call `inspect` on a result's url to see its other sections and `open` to read one. Trust 0.9 and "
     "above is a proven official source, 0.5 is not confirmed. If sources disagree or none answers, say so. " + RULE
 )
 
@@ -63,27 +62,15 @@ def _find(query: str, role: str | None, max_age_days: int | None, search_url: st
 
 
 @server.tool()
-async def search(query: str, max_age_days: int | None = None) -> dict:
+async def search(query: str, max_age_days: int | None = None, deep: bool = False) -> dict:
     """Answer a question from the web: the best three pages, each with the passage that fits the question.
 
-    Ask in any language, in the user's own words. Set max_age_days only if old pages are no use.
+    Ask in any language, in the user's own words. Everyday questions are answered from the search's previews in
+    about a second. Set deep=true to read the pages themselves: if the passages don't answer, or if exact
+    wording or figures matter. Set max_age_days only if old pages are no use.
     """
-    found = (await _post("find", _find(query, None, max_age_days)))["results"][:3]
-
-    async def read(hit: dict) -> dict:
-        shown = {key: hit[key] for key in ("url", "title", "date", "trust", "why")}
-        try:
-            page = await _post("inspect", {"contract": CONTRACT, "url": hit["url"], "query": query})
-            if not page["outline"]:
-                return shown | {"passage": "", "note": "No readable text was found on this page."}
-            part = await _post("open", {"contract": CONTRACT, "url": hit["url"], "slice_id": page["outline"][0]["slice_id"]})
-        except ToolError as exc:
-            return shown | {"passage": "", "note": str(exc)}
-        notes = [w["detail"] for w in page["warnings"] if w["code"] in ("injection", "outdated", "login_required")]
-        return shown | {"passage": part["content"]} | ({"note": " ".join(notes)[:300]} if notes else {})
-
-    results = list(await asyncio.gather(*map(read, found)))
-    return {"results": results, "about": RULE if results else "Nothing was found. Try other words."}
+    found = await _post("search", {"contract": CONTRACT, "query": query, "max_age_days": max_age_days, "deep": deep})
+    return found | {"about": RULE if found["results"] else "Nothing was found. Try other words."}
 
 
 @server.tool()

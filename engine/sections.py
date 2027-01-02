@@ -431,6 +431,12 @@ def _said(sentence: str, shown: str) -> bool:
     return sentence in shown or any(len(words & set(tokenize(other))) >= 0.9 * len(words) for line in shown.split("\n") for other in _sentences(line))
 
 
+def holds(passage: str, preview: str) -> bool:
+    """True if a passage already says nearly all that a preview does."""
+    words = set(tokenize(preview))
+    return len(words & set(tokenize(passage))) >= 0.9 * len(words)
+
+
 def with_told(
     listed: list[Slice], slices: Sequence[Slice], told: str, query: str, copy: Callable[[str], Slice | None] | None = None
 ) -> list[Slice]:

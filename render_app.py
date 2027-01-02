@@ -41,7 +41,7 @@ async def public_demo(request: Request, call_next):
         return await call_next(request)
     if not allowed(requests, 90):
         return error(429, "The demo is busy. Try again in a minute.")
-    if request.url.path.rstrip("/") == "/find" and not allowed(searches, 10):
+    if request.url.path.rstrip("/") in ("/find", "/search") and not allowed(searches, 10):
         return error(429, "The demo search limit was reached. Try again in a minute.")
 
     # The dashboard sends small JSON bodies and never needs private credentials.

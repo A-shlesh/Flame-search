@@ -1,6 +1,6 @@
 """Compare the engine with a plain web search and with BM25 alone, on the same questions.
 
-    python -m quality.run plain            # one of: plain, bm25, engine
+    python -m quality.run plain            # one of: plain, bm25, engine, search
     python -m quality.run engine --note "without the prize list"
 
 Needs TAVILY_API_KEY. Every web reply is kept in .cache/quality and used again, with the time it took,
@@ -11,6 +11,7 @@ All three are marked the same way, on the text an agent is given for each of the
   plain    the search's own order and its own preview of each page
   bm25     the same 10 pages, ordered by BM25, and the best section of each by BM25
   engine   /find, /inspect, then /open of the first section
+  search   /search, what an agent's `search` tool gives: previews if they answer, else sections and previews
 """
 
 import argparse
@@ -162,6 +163,11 @@ async def engine(client: httpx.AsyncClient, question: str):
     return found
 
 
+async def quick(client: httpx.AsyncClient, question: str):
+    reply = (await client.post("/search", json={"contract": "agent-search/1", "query": question})).json()
+    return [(hit["url"], f"{hit['title']}\n{hit['passage']}\n{hit.get('preview', '')}", hit["trust"]) for hit in reply.get("results", [])]
+
+
 # --- marking ---
 
 
@@ -192,8 +198,8 @@ def show(name: str, marks: list[dict]) -> None:
 
 async def main() -> None:
     ask = argparse.ArgumentParser()
-    ask.add_argument("way", choices=("plain", "bm25", "engine"))
-    ask.add_argument("--set", choices=("open", "locked"), default="open")
+    ask.add_argument("way", choices=("plain", "bm25", "engine", "search"))
+    ask.add_argument("--set", choices=("open", "locked", "second"), default="open")
     ask.add_argument("--env", type=Path, default=ENV_FILE)
     ask.add_argument("--most", type=int, default=100)
     ask.add_argument("--note", default="")
@@ -219,7 +225,7 @@ async def main() -> None:
                 return mark(item, found, time.monotonic() - began)
         return await asyncio.gather(*map(one, items))
 
-    if args.way == "engine":
+    if args.way in ("engine", "search"):
         provider = WithSources(web)
         provider._client._transport = KeptTransport(provider._client._transport, Kept("registers"))
         modules = server._load_modules()
@@ -229,7 +235,7 @@ async def main() -> None:
             await asyncio.sleep(5)  # the public lists load when a server starts
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://engine", timeout=60) as client:
-                marks = await all_of(engine, client)
+                marks = await all_of({"engine": engine, "search": quick}[args.way], client)
             if fetcher._renderer:
                 await fetcher._renderer.aclose()
     else:

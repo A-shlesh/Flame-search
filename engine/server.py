@@ -94,6 +94,12 @@ class FindIn(_Call):
     source: Source | None = None
 
 
+class SearchIn(_Call):
+    query: str
+    max_age_days: Annotated[int, Field(gt=0)] | None = None
+    deep: bool = False
+
+
 class InspectIn(_Call):
     url: str
     query: str
@@ -288,24 +294,25 @@ def create_app(
             _log_failure("Opening a result", exc)
         return Candidate(hit, doc, warnings, problem, private=account is not None)
 
-    async def find(call: FindIn) -> bytes:
-        deadline = time.monotonic() + settings.time_budget_s
-        age = call.freshness.max_age_days if call.freshness else None
-        account = call.login() if call.source else None  # only ever for the site it came with
-        context = QueryContext(call.query, call.role, age, private=account is not None)
+    async def look_up(call: FindIn) -> list[Hit]:
+        """What the web search, or the site's own search, finds for a question."""
+        if not call.query.strip():
+            return []
 
         async def lookup(query: str) -> list[Hit]:
             if call.source:
-                return await search.site_search(fetcher, call.source.search_url, query, account)
-            # A question sent with a login goes to the web search only, not to Wikipedia as well.
+                return await search.site_search(fetcher, call.source.search_url, query, call.login())
+            # A question sent with a login goes to the web search only, not to the registers as well.
             web = getattr(provider, "web", provider) if call.account else provider
-            return await web.search(query, 20, age)
+            return await web.search(query, 20, call.freshness.max_age_days if call.freshness else None)
 
-        hits = []
-        if call.query.strip():
-            hits = await search.search_for_role(
-                lookup, call.query, call.role, min(SEARCH_S, settings.time_budget_s / 3)
-            )
+        return await search.search_for_role(lookup, call.query, call.role, min(SEARCH_S, settings.time_budget_s / 3))
+
+    async def read_pages(call: FindIn, hits: list[Hit], deadline: float) -> list[rank.RankedHit]:
+        """Open the most promising results and rank them on what they say."""
+        age = call.freshness.max_age_days if call.freshness else None
+        account = call.login() if call.source else None  # only ever for the site it came with
+        context = QueryContext(call.query, call.role, age, private=account is not None)
 
         # Open the most promising hits, but keep them in the source's own order.
         best = [item.hit.url for item in rank.rank_hits(hits, context)[:OPEN_TOP]]
@@ -339,6 +346,11 @@ def create_app(
         for hit in hits:
             if hit.url in arriving and hit.url not in shown:
                 arriving[hit.url].cancel()
+        return ranked
+
+    async def find(call: FindIn) -> bytes:
+        deadline = time.monotonic() + settings.time_budget_s
+        ranked = await read_pages(call, await look_up(call), deadline)
         payload = {
             "results": [
                 {
@@ -351,6 +363,45 @@ def create_app(
                 for item in ranked[:MAX_RESULTS]
             ]
         }
+        _fit_list(payload, "results", FIND_LIMIT)
+        return _encode(payload)
+
+    async def answer(call: SearchIn) -> bytes:
+        """The best three pages, each with the text that answers: at once from the search's own passages if
+        the first one clearly does, else from the pages themselves."""
+        deadline = time.monotonic() + settings.time_budget_s
+        asked = FindIn(contract=CONTRACT, query=call.query, role=None,
+                       freshness=Freshness(max_age_days=call.max_age_days) if call.max_age_days else None)
+        hits = await look_up(asked)
+        ranked, sure = [], False
+        if not call.deep:
+            ranked, sure = await rank.rank_previews(hits, QueryContext(call.query, max_age_days=call.max_age_days))
+        if not sure:
+            ranked = await read_pages(asked, hits, deadline)
+        previews = {hit.url: hit.snippet for hit in hits}
+
+        async def shown(item: rank.RankedHit) -> dict:
+            hit = item.hit
+            result = {"url": hit.url, "title": _clean_title(hit), "date": hit.date, "trust": item.trust, "why": item.why}
+            copy = _copy(hit.url, previews.get(hit.url) or hit.snippet)
+            preview = copy.text if copy else ""
+            if sure:
+                return result | {"passage": preview, "from": "search preview"}
+            passage, notes = "", []
+            try:
+                page = json.loads(await inspect(InspectIn(contract=CONTRACT, url=hit.url, query=call.query)))
+                notes = [w["detail"] for w in page["warnings"] if w["code"] in ("injection", "outdated", "login_required")]
+                if page["outline"]:
+                    part = await open_(OpenIn(contract=CONTRACT, url=hit.url, slice_id=page["outline"][0]["slice_id"]))
+                    passage = json.loads(part)["content"]
+            except EngineError as exc:
+                notes = [exc.message]
+            result |= {"passage": passage or preview, "from": "page" if passage else "search preview"}
+            if passage and preview and not sections.holds(passage, preview):
+                result["preview"] = preview
+            return result | ({"note": " ".join(notes)[:300]} if notes else {})
+
+        payload = {"results": list(await asyncio.gather(*map(shown, ranked[:3])))}
         _fit_list(payload, "results", FIND_LIMIT)
         return _encode(payload)
 
@@ -438,6 +489,7 @@ def create_app(
 
         app.add_api_route(path, handle, methods=["POST"], response_model=None)
 
+    endpoint("/search", SearchIn, answer)
     endpoint("/find", FindIn, find)
     endpoint("/inspect", InspectIn, inspect)
     endpoint("/open", OpenIn, open_)

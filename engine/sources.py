@@ -218,6 +218,7 @@ class WithSources:
 
     async def aclose(self) -> None:
         await self._registers.aclose()
+        await self._owners.aclose()
         if self._guarded:
             await self._guarded.aclose()
         await self._client.aclose()
@@ -227,6 +228,7 @@ class WithSources:
         """An exact address or a register's page, else the web search in its own order."""
         if known := await self._existing(known_pages(query)):
             return _keep(query, known)
+        self._owners.prepare(query)
         register = asyncio.create_task(self._registers.find(query))
         web = None
         try:

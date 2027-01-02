@@ -31,7 +31,7 @@ SHARED = frozenset(  # anyone can have a page here, so the site's owner says not
     "instagram.com youtube.com linkedin.com".split()
 )
 SECOND = {"co", "com", "org", "net", "ac", "edu", "or", "ne"}  # in "example.co.in"
-LOOKUP_S, MOST = 1.5, 4
+LOOKUP_S, WAIT_S, MOST = 3.0, 0.8, 4
 SAME_NAME = 4  # entries of one name that are looked at, such as the language and the snake
 
 
@@ -68,11 +68,31 @@ class Owners:
     def __init__(self, client: httpx.AsyncClient):
         self._client = client
         self._known: OrderedDict[str, frozenset[str]] = OrderedDict()
+        self._asking: dict[str, asyncio.Task] = {}
+
+    def prepare(self, query: str) -> None:
+        """Start looking up the names in a question while the web search runs."""
+        for name in list(dict.fromkeys(re.findall(r"(?<!^)\b[A-Z][\w+#-]+|\b[A-Z]{2,}\b", query)))[:MOST]:
+            self._ask(name)
+
+    def _ask(self, name: str) -> asyncio.Task:
+        key = name.lower()
+        if key not in self._asking:
+            task = self._asking[key] = asyncio.create_task(self._sites(name))
+            task.add_done_callback(lambda _: self._asking.pop(key, None))
+        return self._asking[key]
+
+    async def aclose(self) -> None:
+        for task in list(self._asking.values()):
+            task.cancel()
 
     async def mark(self, query: str, hits: Sequence[Hit]) -> list[Hit]:
         """The same results, with `official` set where the owner is known. Never raises."""
         names = claims(query, hits)
-        owned = dict(zip(names, await asyncio.gather(*map(self._sites, names))))
+        asked = {name: self._ask(name) for name in names}
+        if asked:
+            await asyncio.wait(asked.values(), timeout=WAIT_S)  # a late reply is there for the next question
+        owned = {name: task.result() for name, task in asked.items() if task.done() and not task.cancelled()}
         found = []
         for hit in hits:
             host = (urlsplit(hit.url).hostname or "").lower()
