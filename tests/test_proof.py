@@ -12,6 +12,7 @@ from engine.config import Settings
 from engine.fetch import Fetcher
 from engine.models import Document, FetchedPage, Slice
 from engine.server import create_app
+from quality.claims import FALSE, PAGE, TRUE, UNSUPPORTED
 
 # --- helpers ---
 
@@ -368,3 +369,31 @@ def test_ai_cannot_upgrade_attribution_or_different_fact_to_contradicted(monkeyp
     result = check("The drug cures migraine.", page)
     assert result["verdict"] == "not_found"
     assert result["quote"] == page
+
+
+# --- other wording: a miss is fine, a wrong "supported" never is ---
+
+
+def _check(claim, text):
+    page = Document("https://fern.test/", 200, "Fern", None, (Slice("s-1", "section", "Fern", ("Fern",), text),))
+    return asyncio.run(proof.verify_document(claim, page))
+
+
+@pytest.mark.parametrize("claim", TRUE[::2])
+def test_a_true_claim_is_never_contradicted(claim):
+    assert _check(claim, PAGE)["verdict"] != "contradicted"
+
+
+@pytest.mark.parametrize("claim", FALSE[::2] + UNSUPPORTED[::2])
+def test_a_false_or_unsupported_claim_is_never_supported(claim):
+    assert _check(claim, PAGE)["verdict"] != "supported"
+
+
+@pytest.mark.parametrize("claim, text, sentence", [
+    ("Browsers must keep fifty cookies for a domain.", "Trains are late. Keep at least 50 cookies per domain.", "Keep at least 50 cookies per domain."),
+    ("富士山は高い山です", "東京は首都です。富士山の高さは3776メートルです。", "富士山の高さは3776メートルです。"),
+    ("ताजमहल शाहजहाँ ने बनवाया", "गंगा एक नदी है। ताजमहल का निर्माण शाहजहाँ ने कराया।", "ताजमहल का निर्माण शाहजहाँ ने कराया।"),
+])
+def test_an_unsure_check_gives_the_closest_sentences(claim, text, sentence):
+    reply = _check(claim, text)
+    assert reply["verdict"] == "not_found" and reply["closest"][0].strip() == sentence

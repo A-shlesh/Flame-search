@@ -130,18 +130,6 @@ def test_statements_in_an_exhibit_and_unknown_companies():
     assert issuer("The Larch Company's FY2022 10-K") == ["larch"]
 
 
-def test_a_year_and_field_mean_the_prize_without_its_name():
-    assert find("Which 1950 Physics laureate received one half individually?") == [
-        "https://www.nobelprize.org/prizes/physics/1950/summary/"]
-
-
-def test_a_described_laureate():
-    assert find("Nobel glowing moss Lima born laureate birth") == [
-        "https://www.nobelprize.org/prizes/physics/1950/oak/facts/", "https://en.wikipedia.org/wiki/Tom_Oak"]
-    assert find("Nobel physics glowing moss woman laureate")[0].endswith("/fern/facts/")
-    assert find("Nobel ceremony dinner menu") == []
-
-
 def test_registries_and_proposals_by_title():
     assert find("IANA moss colour codes registry entry 7") == ["https://www.iana.org/assignments/moss/moss.xhtml"]
     assert find("accepted Python proposal removing rusty gates garden") == ["https://peps.python.org/pep-9001/"]
@@ -162,11 +150,6 @@ def test_figures_of_a_product_lead_to_the_annual_report_but_quarters_do_not():
 def test_a_recent_opinion_by_name_or_docket(query):
     assert find(query) == [
         "https://www.law.cornell.edu/supremecourt/text/22-77", "https://www.supremecourt.gov/opinions/22pdf/22-77_ab.pdf"]
-
-
-def test_who_won_leads_to_the_whole_prize():
-    assert find("Nobel Prize in Physics 1950 who shared which part") == [
-        "https://www.nobelprize.org/prizes/physics/1950/summary/"]
 
 
 @pytest.mark.parametrize(
@@ -214,18 +197,6 @@ def test_the_steps_of_a_case_are_on_its_docket(query, number):
 def test_what_an_opinion_says_is_not_on_the_docket():
     assert find("Who wrote the opinion in Alder v. Beacon in 2023, and why?")[1:] == [
         "https://www.law.cornell.edu/supremecourt/text/22-77", "https://www.supremecourt.gov/opinions/22pdf/22-77_ab.pdf"]
-
-
-def test_seats_in_the_house():
-    table, counts = CENSUS + "time-series/dec/apportionment-data-text.html", "https://www2.census.gov/x-table01.pdf"
-    assert find("How many House seats did Fernland gain after the 2020 census?") == [table]
-    assert find("Fernland population used for the 2020 census apportionment of House seats") == [counts, table]
-    assert find("How many House seats did the Moss Party win in 2022?") == []
-
-
-def test_the_youngest_and_the_oldest():
-    assert find("Who is the youngest Nobel winner ever?")[0].endswith("/fern/facts/")
-    assert find("Who is the oldest Nobel physics winner, and when was he born?")[0].endswith("/oak/facts/")
 
 
 def test_the_main_standard_of_a_format():

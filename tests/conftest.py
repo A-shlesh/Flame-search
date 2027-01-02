@@ -172,5 +172,15 @@ def make_client(site):
 
 
 @pytest.fixture
+def make_app(site):
+    """An engine that may reach the fixture site, whose web search gives these hits or fails."""
+    def make(hits):
+        fetcher = Fetcher(test_allow=frozenset({("127.0.0.1", site.port)}))
+        failed = isinstance(hits, Exception)
+        return create_app(Settings(), fetcher, FakeProvider(() if failed else hits, hits if failed else None))
+    return make
+
+
+@pytest.fixture
 def call(make_client):
     return make_client()

@@ -1,0 +1,43 @@
+name: Checks
+
+# Needs no keys: the tests and trap pages are served on the runner itself.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tests
+            command: python -m pytest -o addopts= -rs
+          - name: Trap pages
+            command: python -m arena
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps --only-shell chromium
+      - uses: actions/cache@v6
+        with:
+          path: models
+          key: models-${{ hashFiles('engine/rerank.py') }}
+      # Without this public 23 MB model, 29 tests are skipped.
+      - run: python -m engine.rerank
+      - run: ${{ matrix.command }}

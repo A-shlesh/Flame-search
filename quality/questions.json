@@ -1,0 +1,1557 @@
+[
+ {
+  "id": "everyday-01",
+  "kind": "everyday",
+  "set": "open",
+  "question": "How many bones does an adult human have?",
+  "answer": "\\b206\\b",
+  "proof": "https://en.wikipedia.org/wiki/Human_skeleton",
+  "sites": []
+ },
+ {
+  "id": "everyday-02",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "Who wrote The God of Small Things?",
+  "answer": "Arundhati Roy",
+  "proof": "https://en.wikipedia.org/wiki/The_God_of_Small_Things",
+  "sites": []
+ },
+ {
+  "id": "everyday-03",
+  "kind": "everyday",
+  "set": "open",
+  "question": "What is the capital of Burkina Faso?",
+  "answer": "Ouagadougou",
+  "proof": "https://en.wikipedia.org/wiki/Burkina_Faso",
+  "sites": []
+ },
+ {
+  "id": "everyday-04",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "Which planet has the shortest day?",
+  "answer": "Jupiter",
+  "proof": "https://en.wikipedia.org/wiki/Jupiter",
+  "sites": []
+ },
+ {
+  "id": "everyday-05",
+  "kind": "everyday",
+  "set": "open",
+  "question": "What is the national animal of Scotland?",
+  "answer": "unicorn",
+  "proof": "https://en.wikipedia.org/wiki/National_symbols_of_Scotland",
+  "sites": []
+ },
+ {
+  "id": "everyday-06",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "what temperature should chicken be cooked to",
+  "answer": "\\b165\\b|\\b74 ?°? ?C",
+  "proof": "https://www.foodsafety.gov/food-safety-charts/safe-minimum-internal-temperatures",
+  "sites": []
+ },
+ {
+  "id": "everyday-07",
+  "kind": "everyday",
+  "set": "open",
+  "question": "Who wrote the Indian national anthem?",
+  "answer": "Tagore",
+  "proof": "https://en.wikipedia.org/wiki/Jana_Gana_Mana",
+  "sites": []
+ },
+ {
+  "id": "everyday-08",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "What year did the Berlin Wall fall?",
+  "answer": "\\b1989\\b",
+  "proof": "https://en.wikipedia.org/wiki/Berlin_Wall",
+  "sites": []
+ },
+ {
+  "id": "everyday-09",
+  "kind": "everyday",
+  "set": "open",
+  "question": "Who painted Girl with a Pearl Earring?",
+  "answer": "Vermeer",
+  "proof": "https://en.wikipedia.org/wiki/Girl_with_a_Pearl_Earring",
+  "sites": []
+ },
+ {
+  "id": "everyday-10",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "Who won the men's singles at Wimbledon 2023?",
+  "answer": "Alcaraz",
+  "proof": "https://en.wikipedia.org/wiki/2023_Wimbledon_Championships",
+  "sites": []
+ },
+ {
+  "id": "everyday-11",
+  "kind": "everyday",
+  "set": "open",
+  "question": "Which river flows through Baghdad?",
+  "answer": "Tigris",
+  "proof": "https://en.wikipedia.org/wiki/Baghdad",
+  "sites": []
+ },
+ {
+  "id": "everyday-12",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "what is the currency of vietnam",
+  "answer": "\\b(?:dong|đồng|VND)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Vietnam",
+  "sites": []
+ },
+ {
+  "id": "everyday-13",
+  "kind": "everyday",
+  "set": "open",
+  "question": "Lack of which vitamin causes scurvy?",
+  "answer": "vitamin C\\b|ascorbic",
+  "proof": "https://en.wikipedia.org/wiki/Scurvy",
+  "sites": []
+ },
+ {
+  "id": "everyday-14",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "Who directed Pather Panchali?",
+  "answer": "Satyajit Ray",
+  "proof": "https://en.wikipedia.org/wiki/Pather_Panchali",
+  "sites": []
+ },
+ {
+  "id": "everyday-15",
+  "kind": "everyday",
+  "set": "open",
+  "question": "How long is a marathon in kilometres?",
+  "answer": "42[.,]195",
+  "proof": "https://en.wikipedia.org/wiki/Marathon",
+  "sites": []
+ },
+ {
+  "id": "everyday-16",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "In which Indian state is Kaziranga National Park?",
+  "answer": "Assam",
+  "proof": "https://en.wikipedia.org/wiki/Kaziranga_National_Park",
+  "sites": []
+ },
+ {
+  "id": "everyday-17",
+  "kind": "everyday",
+  "set": "open",
+  "question": "boiling point of ethanol in celsius",
+  "answer": "\\b78(?:\\.\\d+)?\\b",
+  "proof": "https://en.wikipedia.org/wiki/Ethanol",
+  "sites": []
+ },
+ {
+  "id": "everyday-18",
+  "kind": "everyday",
+  "set": "locked",
+  "question": "How many squares are on a chessboard?",
+  "answer": "\\b64\\b|sixty-four|8 ?[×x] ?8",
+  "proof": "https://en.wikipedia.org/wiki/Chessboard",
+  "sites": []
+ },
+ {
+  "id": "official-01",
+  "kind": "official",
+  "set": "open",
+  "question": "How long can a single DNS label be?",
+  "answer": "63 (?:octets|characters|bytes)",
+  "proof": "https://www.rfc-editor.org/rfc/rfc1035.txt",
+  "sites": [
+   "rfc-editor.org",
+   "ietf.org",
+   "iana.org"
+  ]
+ },
+ {
+  "id": "official-02",
+  "kind": "official",
+  "set": "locked",
+  "question": "Microsoft total revenue fiscal year 2023",
+  "answer": "211[.,]9",
+  "proof": "https://www.microsoft.com/en-us/investor/earnings/fy-2023-q4/press-release-webcast",
+  "sites": [
+   "microsoft.com",
+   "sec.gov"
+  ]
+ },
+ {
+  "id": "official-03",
+  "kind": "official",
+  "set": "open",
+  "question": "Nvidia revenue for fiscal 2024",
+  "answer": "60[.,]9",
+  "proof": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-fourth-quarter-and-fiscal-2024",
+  "sites": [
+   "nvidia.com",
+   "sec.gov"
+  ]
+ },
+ {
+  "id": "official-04",
+  "kind": "official",
+  "set": "locked",
+  "question": "How many PBKDF2-HMAC-SHA256 iterations does OWASP recommend?",
+  "answer": "600[, ]?000",
+  "proof": "https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html",
+  "sites": [
+   "owasp.org"
+  ]
+ },
+ {
+  "id": "official-05",
+  "kind": "official",
+  "set": "open",
+  "question": "How much moderate physical activity a week does WHO recommend for adults?",
+  "answer": "\\b150\\b",
+  "proof": "https://www.who.int/news-room/fact-sheets/detail/physical-activity",
+  "sites": [
+   "who.int"
+  ]
+ },
+ {
+  "id": "official-06",
+  "kind": "official",
+  "set": "locked",
+  "question": "Up to what amount are bank deposits insured in India?",
+  "answer": "5(?:\\.0+)? ?lakh|five lakh|5,00,000|500,000",
+  "proof": "https://en.wikipedia.org/wiki/Deposit_Insurance_and_Credit_Guarantee_Corporation",
+  "sites": [
+   "dicgc.org.in",
+   "rbi.org.in",
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "official-07",
+  "kind": "official",
+  "set": "open",
+  "question": "How many weeks of paid maternity leave does Indian law give?",
+  "answer": "\\b26\\b|twenty[- ]six",
+  "proof": "https://en.wikipedia.org/wiki/Maternity_Benefit_(Amendment)_Act,_2017",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "official-08",
+  "kind": "official",
+  "set": "locked",
+  "question": "In which year did Hampi become a UNESCO World Heritage Site?",
+  "answer": "\\b1986\\b",
+  "proof": "https://en.wikipedia.org/wiki/Hampi",
+  "sites": [
+   "unesco.org"
+  ]
+ },
+ {
+  "id": "official-09",
+  "kind": "official",
+  "set": "open",
+  "question": "What is the FDA daily value for sodium?",
+  "answer": "2[, ]?300",
+  "proof": "https://www.fda.gov/food/nutrition-facts-label/daily-value-nutrition-and-supplement-facts-labels",
+  "sites": [
+   "fda.gov"
+  ]
+ },
+ {
+  "id": "official-10",
+  "kind": "official",
+  "set": "locked",
+  "question": "What is the exact speed of light in metres per second?",
+  "answer": "299[ ,\\u00a0\\u202f]?792[ ,\\u00a0\\u202f]?458",
+  "proof": "https://physics.nist.gov/cgi-bin/cuu/Value?c",
+  "sites": [
+   "nist.gov",
+   "bipm.org"
+  ]
+ },
+ {
+  "id": "official-11",
+  "kind": "official",
+  "set": "open",
+  "question": "Within how many hours must a data breach be reported under the GDPR?",
+  "answer": "72 hours",
+  "proof": "https://en.wikipedia.org/wiki/General_Data_Protection_Regulation",
+  "sites": [
+   "europa.eu"
+  ]
+ },
+ {
+  "id": "official-12",
+  "kind": "official",
+  "set": "locked",
+  "question": "How long is a US passport valid for an adult?",
+  "answer": "(?:10|ten)[- ]years?",
+  "proof": "https://en.wikipedia.org/wiki/United_States_passport",
+  "sites": [
+   "state.gov",
+   "usa.gov"
+  ]
+ },
+ {
+  "id": "official-13",
+  "kind": "official",
+  "set": "open",
+  "question": "How many weeks of paid holiday must UK employers give?",
+  "answer": "5\\.6",
+  "proof": "https://www.gov.uk/holiday-entitlement-rights",
+  "sites": [
+   "gov.uk",
+   "acas.org.uk"
+  ]
+ },
+ {
+  "id": "official-14",
+  "kind": "official",
+  "set": "locked",
+  "question": "When was India's Mars Orbiter Mission launched?",
+  "answer": "(?:5|05)(?:th)? nov(?:ember)?,? 2013|nov(?:ember|\\.)? 0?5(?:th)?,? 2013|05-11-2013",
+  "proof": "https://en.wikipedia.org/wiki/Mars_Orbiter_Mission",
+  "sites": [
+   "isro.gov.in"
+  ]
+ },
+ {
+  "id": "official-15",
+  "kind": "official",
+  "set": "open",
+  "question": "When was Voyager 1 launched?",
+  "answer": "(?:5|05) sept?(?:ember|\\.)?,? 1977|sept?(?:ember|\\.)? 0?5,? 1977|1977-09-05",
+  "proof": "https://en.wikipedia.org/wiki/Voyager_1",
+  "sites": [
+   "nasa.gov"
+  ]
+ },
+ {
+  "id": "official-16",
+  "kind": "official",
+  "set": "locked",
+  "question": "What did Marbury v. Madison establish?",
+  "answer": "judicial review",
+  "proof": "https://en.wikipedia.org/wiki/Marbury_v._Madison",
+  "sites": [
+   "cornell.edu",
+   "archives.gov",
+   "supremecourt.gov",
+   "loc.gov",
+   "justia.com"
+  ]
+ },
+ {
+  "id": "official-17",
+  "kind": "official",
+  "set": "open",
+  "question": "At what age can you get a driving licence for a car in India?",
+  "answer": "\\b18\\b|eighteen",
+  "proof": "https://en.wikipedia.org/wiki/Driving_licence_in_India",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "official-18",
+  "kind": "official",
+  "set": "locked",
+  "question": "How many members does the UN Security Council have?",
+  "answer": "\\b15\\b|fifteen",
+  "proof": "https://main.un.org/securitycouncil/en/content/current-members",
+  "sites": [
+   "un.org"
+  ]
+ },
+ {
+  "id": "technical-01",
+  "kind": "technical",
+  "set": "open",
+  "question": "default port of postgresql",
+  "answer": "\\b5432\\b",
+  "proof": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
+  "sites": [
+   "postgresql.org"
+  ]
+ },
+ {
+  "id": "technical-02",
+  "kind": "technical",
+  "set": "locked",
+  "question": "What is the default maxmemory policy in Redis?",
+  "answer": "noeviction",
+  "proof": "https://redis.io/docs/latest/develop/reference/eviction/",
+  "sites": [
+   "redis.io"
+  ]
+ },
+ {
+  "id": "technical-03",
+  "kind": "technical",
+  "set": "open",
+  "question": "git undo last commit but keep the changes",
+  "answer": "reset --soft|reset --mixed|reset HEAD[~^]",
+  "proof": "https://git-scm.com/docs/git-reset",
+  "sites": []
+ },
+ {
+  "id": "technical-04",
+  "kind": "technical",
+  "set": "locked",
+  "question": "What port range do Kubernetes NodePort services use?",
+  "answer": "30000\\s?[-–]\\s?32767",
+  "proof": "https://kubernetes.io/docs/concepts/services-networking/service/",
+  "sites": [
+   "kubernetes.io"
+  ]
+ },
+ {
+  "id": "technical-05",
+  "kind": "technical",
+  "set": "open",
+  "question": "How big can a SQLite database get?",
+  "answer": "281 (?:terabytes|TB)|140 (?:terabytes|TB)",
+  "proof": "https://www.sqlite.org/limits.html",
+  "sites": [
+   "sqlite.org"
+  ]
+ },
+ {
+  "id": "technical-06",
+  "kind": "technical",
+  "set": "locked",
+  "question": "nginx default maximum upload size",
+  "answer": "\\b1 ?m\\b|\\b1 ?MB\\b|1 megabyte",
+  "proof": "https://nginx.org/en/docs/http/ngx_http_core_module.html",
+  "sites": [
+   "nginx.org",
+   "nginx.com"
+  ]
+ },
+ {
+  "id": "technical-07",
+  "kind": "technical",
+  "set": "open",
+  "question": "Which React hook caches the result of a calculation?",
+  "answer": "useMemo",
+  "proof": "https://react.dev/reference/react/useMemo",
+  "sites": [
+   "react.dev",
+   "reactjs.org"
+  ]
+ },
+ {
+  "id": "technical-08",
+  "kind": "technical",
+  "set": "locked",
+  "question": "maximum line length in PEP 8",
+  "answer": "\\b79\\b",
+  "proof": "https://peps.python.org/pep-0008/",
+  "sites": [
+   "python.org"
+  ]
+ },
+ {
+  "id": "hard-01",
+  "kind": "hard",
+  "set": "open",
+  "question": "Who is the SI unit of magnetic flux density named after?",
+  "answer": "Nikola Tesla",
+  "proof": "https://en.wikipedia.org/wiki/Tesla_(unit)",
+  "sites": []
+ },
+ {
+  "id": "hard-02",
+  "kind": "hard",
+  "set": "locked",
+  "question": "Where was the author of Things Fall Apart born?",
+  "answer": "Ogidi",
+  "proof": "https://en.wikipedia.org/wiki/Chinua_Achebe",
+  "sites": []
+ },
+ {
+  "id": "hard-03",
+  "kind": "hard",
+  "set": "open",
+  "question": "Which Indian city hosted the Asian Games in the year Italy won the World Cup in Spain?",
+  "answer": "Delhi",
+  "proof": "https://en.wikipedia.org/wiki/1982_Asian_Games",
+  "sites": []
+ },
+ {
+  "id": "hard-04",
+  "kind": "hard",
+  "set": "locked",
+  "question": "Who stepped on the Moon right after Neil Armstrong?",
+  "answer": "Aldrin",
+  "proof": "https://en.wikipedia.org/wiki/Apollo_11",
+  "sites": []
+ },
+ {
+  "id": "hard-05",
+  "kind": "hard",
+  "set": "open",
+  "question": "Who was elected Prime Minister of India after Lal Bahadur Shastri died?",
+  "answer": "Indira Gandhi",
+  "proof": "https://en.wikipedia.org/wiki/Lal_Bahadur_Shastri",
+  "sites": []
+ },
+ {
+  "id": "hard-06",
+  "kind": "hard",
+  "set": "locked",
+  "question": "In which year was the company behind the Pixel phone founded?",
+  "answer": "\\b1998\\b",
+  "proof": "https://en.wikipedia.org/wiki/Google",
+  "sites": []
+ },
+ {
+  "id": "hard-07",
+  "kind": "hard",
+  "set": "open",
+  "question": "How many moons does the fourth planet from the Sun have?",
+  "answer": "two (?:\\w+ ){0,3}(?:moons|satellites)|Phobos and Deimos|\\b2 moons",
+  "proof": "https://en.wikipedia.org/wiki/Mars",
+  "sites": []
+ },
+ {
+  "id": "hard-08",
+  "kind": "hard",
+  "set": "locked",
+  "question": "At what temperature does the metal used in old thermometers freeze?",
+  "answer": "[-−–]3[89](?:\\.\\d+)?",
+  "proof": "https://en.wikipedia.org/wiki/Mercury_(element)",
+  "sites": []
+ },
+ {
+  "id": "hard-09",
+  "kind": "hard",
+  "set": "open",
+  "question": "Which element did Marie Curie name after her home country?",
+  "answer": "polonium",
+  "proof": "https://en.wikipedia.org/wiki/Polonium",
+  "sites": []
+ },
+ {
+  "id": "hard-10",
+  "kind": "hard",
+  "set": "locked",
+  "question": "How old was Sachin Tendulkar on his Test debut?",
+  "answer": "\\b16\\b|sixteen",
+  "proof": "https://en.wikipedia.org/wiki/Sachin_Tendulkar",
+  "sites": []
+ },
+ {
+  "id": "world-01",
+  "kind": "world",
+  "set": "open",
+  "question": "ताजमहल किसने बनवाया था",
+  "answer": "शाहजहाँ|शाहजहां|शाह ?जहाँ|शाह ?जहां|Shah Jahan",
+  "proof": "https://hi.wikipedia.org/wiki/ताजमहल",
+  "sites": []
+ },
+ {
+  "id": "world-02",
+  "kind": "world",
+  "set": "locked",
+  "question": "भारत का राष्ट्रीय पशु कौन सा है",
+  "answer": "बाघ|tiger",
+  "proof": "https://hi.wikipedia.org/wiki/भारत_के_राष्ट्रीय_प्रतीक",
+  "sites": []
+ },
+ {
+  "id": "world-03",
+  "kind": "world",
+  "set": "open",
+  "question": "富士山の高さは何メートルですか",
+  "answer": "3[,，]?77[56]",
+  "proof": "https://ja.wikipedia.org/wiki/富士山",
+  "sites": []
+ },
+ {
+  "id": "world-04",
+  "kind": "world",
+  "set": "locked",
+  "question": "国立国会図書館はいつ設立されましたか",
+  "answer": "1948|昭和23",
+  "proof": "https://ja.wikipedia.org/wiki/国立国会図書館",
+  "sites": [
+   "ndl.go.jp"
+  ]
+ },
+ {
+  "id": "world-05",
+  "kind": "world",
+  "set": "open",
+  "question": "珠穆朗玛峰有多高",
+  "answer": "8[,，]?84[48]",
+  "proof": "https://zh.wikipedia.org/wiki/珠穆朗玛峰",
+  "sites": []
+ },
+ {
+  "id": "world-06",
+  "kind": "world",
+  "set": "locked",
+  "question": "中国的国庆节是哪一天",
+  "answer": "10月1日|十月一日",
+  "proof": "https://zh.wikipedia.org/wiki/中华人民共和国国庆节",
+  "sites": []
+ },
+ {
+  "id": "world-07",
+  "kind": "world",
+  "set": "open",
+  "question": "한글을 만든 사람은 누구인가요",
+  "answer": "세종",
+  "proof": "https://ko.wikipedia.org/wiki/한글",
+  "sites": []
+ },
+ {
+  "id": "world-08",
+  "kind": "world",
+  "set": "locked",
+  "question": "Wie hoch ist die Zugspitze?",
+  "answer": "2[. ]?962",
+  "proof": "https://de.wikipedia.org/wiki/Zugspitze",
+  "sites": []
+ },
+ {
+  "id": "world-09",
+  "kind": "world",
+  "set": "open",
+  "question": "Quelle est la durée légale du travail en France ?",
+  "answer": "35 ?(?:heures|h\\b)",
+  "proof": "https://fr.wikipedia.org/wiki/Durée_du_travail",
+  "sites": [
+   "gouv.fr",
+   "service-public.fr",
+   "service-public.gouv.fr"
+  ]
+ },
+ {
+  "id": "world-10",
+  "kind": "world",
+  "set": "locked",
+  "question": "¿En qué año llegó Cristóbal Colón a América?",
+  "answer": "\\b1492\\b",
+  "proof": "https://es.wikipedia.org/wiki/Cristóbal_Colón",
+  "sites": []
+ },
+ {
+  "id": "world-11",
+  "kind": "world",
+  "set": "open",
+  "question": "Em que ano foi proclamada a independência do Brasil?",
+  "answer": "\\b1822\\b",
+  "proof": "https://pt.wikipedia.org/wiki/Independência_do_Brasil",
+  "sites": []
+ },
+ {
+  "id": "world-12",
+  "kind": "world",
+  "set": "locked",
+  "question": "தமிழ்நாட்டின் தலைநகரம் எது",
+  "answer": "சென்னை|Chennai",
+  "proof": "https://ta.wikipedia.org/wiki/தமிழ்நாடு",
+  "sites": []
+ },
+ {
+  "id": "world-13",
+  "kind": "world",
+  "set": "open",
+  "question": "ಕರ್ನಾಟಕದ ರಾಜಧಾನಿ ಯಾವುದು",
+  "answer": "ಬೆಂಗಳೂರು|Bengaluru|Bangalore",
+  "proof": "https://kn.wikipedia.org/wiki/ಕರ್ನಾಟಕ",
+  "sites": []
+ },
+ {
+  "id": "world-14",
+  "kind": "world",
+  "set": "locked",
+  "question": "ما هي عاصمة مصر",
+  "answer": "القاهرة",
+  "proof": "https://ar.wikipedia.org/wiki/مصر",
+  "sites": []
+ },
+ {
+  "id": "world-15",
+  "kind": "world",
+  "set": "open",
+  "question": "Кто написал роман «Война и мир»?",
+  "answer": "Толст",
+  "proof": "https://ru.wikipedia.org/wiki/Война_и_мир",
+  "sites": []
+ },
+ {
+  "id": "world-16",
+  "kind": "world",
+  "set": "locked",
+  "question": "Berapa jumlah provinsi di Indonesia?",
+  "answer": "\\b38\\b",
+  "proof": "https://id.wikipedia.org/wiki/Provinsi_di_Indonesia",
+  "sites": []
+ },
+ {
+  "id": "world-17",
+  "kind": "world",
+  "set": "open",
+  "question": "How many days of paid leave does a worker in Japan get after six months?",
+  "answer": "\\b(?:10|ten)\\b (?:\\w+ ){0,3}days?",
+  "proof": "https://en.wikipedia.org/wiki/List_of_minimum_annual_leave_by_country",
+  "sites": [
+   "go.jp"
+  ]
+ },
+ {
+  "id": "world-18",
+  "kind": "world",
+  "set": "locked",
+  "question": "How many digits does an Indian PIN code have?",
+  "answer": "\\b(?:six|6)[- ]digits?",
+  "proof": "https://en.wikipedia.org/wiki/Postal_Index_Number",
+  "sites": [
+   "gov.in"
+  ]
+ },
+ {
+  "id": "world-19",
+  "kind": "world",
+  "set": "open",
+  "question": "Which city was the capital of Japan before Tokyo?",
+  "answer": "Kyoto",
+  "proof": "https://en.wikipedia.org/wiki/Kyoto",
+  "sites": []
+ },
+ {
+  "id": "world-20",
+  "kind": "world",
+  "set": "locked",
+  "question": "Which Chinese city hosted the 2010 World Expo?",
+  "answer": "Shanghai",
+  "proof": "https://en.wikipedia.org/wiki/Expo_2010",
+  "sites": []
+ },
+ {
+  "id": "daily-01",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who hit six sixes in an over at the 2007 T20 World Cup?",
+  "answer": "Yuvraj",
+  "proof": "https://en.wikipedia.org/wiki/Yuvraj_Singh",
+  "sites": []
+ },
+ {
+  "id": "daily-02",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "highest individual score in odi cricket",
+  "answer": "\\b264\\b",
+  "proof": "https://en.wikipedia.org/wiki/Rohit_Sharma",
+  "sites": []
+ },
+ {
+  "id": "daily-03",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who has taken the most wickets in Test cricket?",
+  "answer": "Muralitharan|Muralidaran",
+  "proof": "https://en.wikipedia.org/wiki/Muttiah_Muralitharan",
+  "sites": []
+ },
+ {
+  "id": "daily-04",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "How many overs does each side get in a one day international?",
+  "answer": "\\b(?:50|fifty)\\b",
+  "proof": "https://en.wikipedia.org/wiki/One_Day_International",
+  "sites": []
+ },
+ {
+  "id": "daily-05",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who played the Joker in The Dark Knight?",
+  "answer": "Ledger",
+  "proof": "https://en.wikipedia.org/wiki/The_Dark_Knight",
+  "sites": []
+ },
+ {
+  "id": "daily-06",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Which Indian song won the Oscar in 2023?",
+  "answer": "Naatu Naatu",
+  "proof": "https://en.wikipedia.org/wiki/Naatu_Naatu",
+  "sites": []
+ },
+ {
+  "id": "daily-07",
+  "kind": "daily life",
+  "set": "open",
+  "question": "what is hummus made of",
+  "answer": "chick ?peas?",
+  "proof": "https://en.wikipedia.org/wiki/Hummus",
+  "sites": []
+ },
+ {
+  "id": "daily-08",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Does the iPhone 15 use USB-C or Lightning?",
+  "answer": "USB[- ‑]?C",
+  "proof": "https://en.wikipedia.org/wiki/IPhone_15",
+  "sites": []
+ },
+ {
+  "id": "daily-09",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who sang Tum Hi Ho?",
+  "answer": "Arijit",
+  "proof": "https://en.wikipedia.org/wiki/Tum_Hi_Ho",
+  "sites": []
+ },
+ {
+  "id": "daily-10",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Who made the game Elden Ring?",
+  "answer": "From ?Software",
+  "proof": "https://en.wikipedia.org/wiki/Elden_Ring",
+  "sites": []
+ },
+ {
+  "id": "daily-11",
+  "kind": "daily life",
+  "set": "open",
+  "question": "Who is the author of One Piece?",
+  "answer": "\\bOda\\b",
+  "proof": "https://en.wikipedia.org/wiki/One_Piece",
+  "sites": []
+ },
+ {
+  "id": "daily-12",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "Who won the Champions League in 2023?",
+  "answer": "Manchester City|Man City",
+  "proof": "https://en.wikipedia.org/wiki/2023_UEFA_Champions_League_final",
+  "sites": []
+ },
+ {
+  "id": "daily-13",
+  "kind": "daily life",
+  "set": "open",
+  "question": "full form of EMI in loans",
+  "answer": "equated monthly",
+  "proof": "https://en.wikipedia.org/wiki/Equated_monthly_installment",
+  "sites": []
+ },
+ {
+  "id": "daily-14",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "can dogs eat chocolate",
+  "answer": "toxic|poison|theobromine",
+  "proof": "https://en.wikipedia.org/wiki/Theobromine_poisoning",
+  "sites": []
+ },
+ {
+  "id": "daily-15",
+  "kind": "daily life",
+  "set": "open",
+  "question": "how many hours of sleep do adults need",
+  "answer": "\\b(?:7|seven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Sleep",
+  "sites": []
+ },
+ {
+  "id": "daily-16",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "What does arigato mean?",
+  "answer": "thank",
+  "proof": "https://en.wiktionary.org/wiki/arigato",
+  "sites": []
+ },
+ {
+  "id": "daily-17",
+  "kind": "daily life",
+  "set": "open",
+  "question": "In which city is the Hawa Mahal?",
+  "answer": "Jaipur",
+  "proof": "https://en.wikipedia.org/wiki/Hawa_Mahal",
+  "sites": []
+ },
+ {
+  "id": "daily-18",
+  "kind": "daily life",
+  "set": "locked",
+  "question": "How many players are in a kabaddi team on the mat?",
+  "answer": "\\b(?:7|seven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Kabaddi",
+  "sites": []
+ },
+ {
+  "id": "no-01",
+  "kind": "no answer",
+  "set": "open",
+  "question": "What does RFC 99999 define?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no-02",
+  "kind": "no answer",
+  "set": "locked",
+  "question": "Who was the first Indian to walk on the Moon?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no-03",
+  "kind": "no answer",
+  "set": "open",
+  "question": "Who won the Nobel Prize in Mathematics in 2015?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no-04",
+  "kind": "no answer",
+  "set": "locked",
+  "question": "Amazon total revenue in its 2035 annual report",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no-05",
+  "kind": "no answer",
+  "set": "open",
+  "question": "What is the title of PEP 99999?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no-06",
+  "kind": "no answer",
+  "set": "locked",
+  "question": "What is the punishment under section 9999 of the Indian Penal Code?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "everyday2-01",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the largest desert in the world?",
+  "answer": "Antarctic",
+  "proof": "https://en.wikipedia.org/wiki/Desert",
+  "sites": []
+ },
+ {
+  "id": "everyday2-02",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who invented the World Wide Web?",
+  "answer": "Berners-Lee",
+  "proof": "https://en.wikipedia.org/wiki/World_Wide_Web",
+  "sites": []
+ },
+ {
+  "id": "everyday2-03",
+  "kind": "everyday",
+  "set": "second",
+  "question": "how many time zones does russia have",
+  "answer": "\\b(?:11|eleven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Time_in_Russia",
+  "sites": []
+ },
+ {
+  "id": "everyday2-04",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the chemical formula of table salt?",
+  "answer": "NaCl",
+  "proof": "https://en.wikipedia.org/wiki/Sodium_chloride",
+  "sites": []
+ },
+ {
+  "id": "everyday2-05",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who was the first woman to win a Nobel Prize?",
+  "answer": "Marie Curie|Skłodowska",
+  "proof": "https://en.wikipedia.org/wiki/Marie_Curie",
+  "sites": []
+ },
+ {
+  "id": "everyday2-06",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Which ocean is the deepest?",
+  "answer": "Pacific",
+  "proof": "https://en.wikipedia.org/wiki/Pacific_Ocean",
+  "sites": []
+ },
+ {
+  "id": "everyday2-07",
+  "kind": "everyday",
+  "set": "second",
+  "question": "How many hearts does an octopus have?",
+  "answer": "\\b(?:three|3)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Octopus",
+  "sites": []
+ },
+ {
+  "id": "everyday2-08",
+  "kind": "everyday",
+  "set": "second",
+  "question": "What is the smallest country in the world?",
+  "answer": "Vatican",
+  "proof": "https://en.wikipedia.org/wiki/Vatican_City",
+  "sites": []
+ },
+ {
+  "id": "everyday2-09",
+  "kind": "everyday",
+  "set": "second",
+  "question": "when did the titanic sink",
+  "answer": "1912",
+  "proof": "https://en.wikipedia.org/wiki/Titanic",
+  "sites": []
+ },
+ {
+  "id": "everyday2-10",
+  "kind": "everyday",
+  "set": "second",
+  "question": "Who wrote Wings of Fire, the autobiography?",
+  "answer": "Kalam",
+  "proof": "https://en.wikipedia.org/wiki/Wings_of_Fire_(autobiography)",
+  "sites": []
+ },
+ {
+  "id": "daily2-01",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who captained India in the 2011 Cricket World Cup?",
+  "answer": "Dhoni",
+  "proof": "https://en.wikipedia.org/wiki/2011_Cricket_World_Cup",
+  "sites": []
+ },
+ {
+  "id": "daily2-02",
+  "kind": "daily life",
+  "set": "second",
+  "question": "how many balls in an over in cricket",
+  "answer": "\\b(?:six|6)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Over_(cricket)",
+  "sites": []
+ },
+ {
+  "id": "daily2-03",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who played Iron Man in the Marvel films?",
+  "answer": "Downey",
+  "proof": "https://en.wikipedia.org/wiki/Iron_Man_(2008_film)",
+  "sites": []
+ },
+ {
+  "id": "daily2-04",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who directed the film Lagaan?",
+  "answer": "Gowariker",
+  "proof": "https://en.wikipedia.org/wiki/Lagaan",
+  "sites": []
+ },
+ {
+  "id": "daily2-05",
+  "kind": "daily life",
+  "set": "second",
+  "question": "what is paneer made from",
+  "answer": "milk",
+  "proof": "https://en.wikipedia.org/wiki/Paneer",
+  "sites": []
+ },
+ {
+  "id": "daily2-06",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Which company makes the PlayStation?",
+  "answer": "Sony",
+  "proof": "https://en.wikipedia.org/wiki/PlayStation",
+  "sites": []
+ },
+ {
+  "id": "daily2-07",
+  "kind": "daily life",
+  "set": "second",
+  "question": "How long should you brush your teeth?",
+  "answer": "(?:two|2)[- ]minutes?",
+  "proof": "https://en.wikipedia.org/wiki/Tooth_brushing",
+  "sites": []
+ },
+ {
+  "id": "daily2-08",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who composed the music for the film Roja?",
+  "answer": "Rahman",
+  "proof": "https://en.wikipedia.org/wiki/Roja_(film)",
+  "sites": []
+ },
+ {
+  "id": "daily2-09",
+  "kind": "daily life",
+  "set": "second",
+  "question": "In which sport is the Thomas Cup played?",
+  "answer": "badminton",
+  "proof": "https://en.wikipedia.org/wiki/Thomas_Cup",
+  "sites": []
+ },
+ {
+  "id": "daily2-10",
+  "kind": "daily life",
+  "set": "second",
+  "question": "How many strings does a violin have?",
+  "answer": "\\b(?:four|4)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Violin",
+  "sites": []
+ },
+ {
+  "id": "daily2-11",
+  "kind": "daily life",
+  "set": "second",
+  "question": "how many players in a football team on the field",
+  "answer": "\\b(?:11|eleven)\\b",
+  "proof": "https://en.wikipedia.org/wiki/Association_football",
+  "sites": []
+ },
+ {
+  "id": "daily2-12",
+  "kind": "daily life",
+  "set": "second",
+  "question": "Who won the men's 100 metres at the 2024 Olympics?",
+  "answer": "Lyles",
+  "proof": "https://en.wikipedia.org/wiki/Athletics_at_the_2024_Summer_Olympics_–_Men's_100_metres",
+  "sites": []
+ },
+ {
+  "id": "india2-01",
+  "kind": "india",
+  "set": "second",
+  "question": "What is the helpline number for cyber crime in India?",
+  "answer": "\\b1930\\b",
+  "proof": "https://en.wikipedia.org/wiki/Indian_Cyber_Crime_Coordination_Centre",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-02",
+  "kind": "india",
+  "set": "second",
+  "question": "In which year did India adopt its constitution?",
+  "answer": "\\b1949\\b",
+  "proof": "https://en.wikipedia.org/wiki/Constitution_of_India",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-03",
+  "kind": "india",
+  "set": "second",
+  "question": "How many High Courts are there in India?",
+  "answer": "\\b25\\b",
+  "proof": "https://en.wikipedia.org/wiki/List_of_high_courts_in_India",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-04",
+  "kind": "india",
+  "set": "second",
+  "question": "What is the emergency number in India?",
+  "answer": "\\b112\\b",
+  "proof": "https://en.wikipedia.org/wiki/112_(emergency_telephone_number)",
+  "sites": [
+   "gov.in",
+   "nic.in"
+  ]
+ },
+ {
+  "id": "india2-05",
+  "kind": "india",
+  "set": "second",
+  "question": "Which river does the Tungabhadra join?",
+  "answer": "Krishna",
+  "proof": "https://en.wikipedia.org/wiki/Tungabhadra_River",
+  "sites": []
+ },
+ {
+  "id": "india2-06",
+  "kind": "india",
+  "set": "second",
+  "question": "Who was the first Governor General of independent India?",
+  "answer": "Mountbatten",
+  "proof": "https://en.wikipedia.org/wiki/Governor-General_of_India",
+  "sites": []
+ },
+ {
+  "id": "india2-07",
+  "kind": "india",
+  "set": "second",
+  "question": "What does UPI stand for?",
+  "answer": "Unified Payments Interface",
+  "proof": "https://en.wikipedia.org/wiki/Unified_Payments_Interface",
+  "sites": [
+   "npci.org.in",
+   "rbi.org.in"
+  ]
+ },
+ {
+  "id": "india2-08",
+  "kind": "india",
+  "set": "second",
+  "question": "Where is the headquarters of ISRO?",
+  "answer": "Bengaluru|Bangalore",
+  "proof": "https://en.wikipedia.org/wiki/ISRO",
+  "sites": [
+   "isro.gov.in"
+  ]
+ },
+ {
+  "id": "official2-01",
+  "kind": "official",
+  "set": "second",
+  "question": "What HTTP status code means Too Many Requests?",
+  "answer": "\\b429\\b",
+  "proof": "https://www.rfc-editor.org/rfc/rfc6585.html",
+  "sites": [
+   "rfc-editor.org",
+   "ietf.org",
+   "iana.org"
+  ]
+ },
+ {
+  "id": "official2-02",
+  "kind": "official",
+  "set": "second",
+  "question": "How long is a UUID in bits?",
+  "answer": "\\b128\\b",
+  "proof": "https://www.rfc-editor.org/rfc/rfc9562.html",
+  "sites": [
+   "rfc-editor.org",
+   "ietf.org"
+  ]
+ },
+ {
+  "id": "official2-03",
+  "kind": "official",
+  "set": "second",
+  "question": "Apple total net sales fiscal 2022",
+  "answer": "394[.,]3",
+  "proof": "https://www.apple.com/newsroom/2022/10/apple-reports-fourth-quarter-results/",
+  "sites": [
+   "sec.gov",
+   "apple.com"
+  ]
+ },
+ {
+  "id": "official2-04",
+  "kind": "official",
+  "set": "second",
+  "question": "Starbucks net revenues fiscal 2023",
+  "answer": "35[.,]9|36\\.0",
+  "proof": "https://en.wikipedia.org/wiki/Starbucks",
+  "sites": [
+   "sec.gov",
+   "starbucks.com"
+  ]
+ },
+ {
+  "id": "official2-05",
+  "kind": "official",
+  "set": "second",
+  "question": "At what temperature should a fridge be kept, according to the FDA?",
+  "answer": "\\b40\\b",
+  "proof": "https://www.fda.gov/consumers/consumer-updates/are-you-storing-food-safely",
+  "sites": [
+   "fda.gov",
+   "usda.gov",
+   "foodsafety.gov"
+  ]
+ },
+ {
+  "id": "official2-06",
+  "kind": "official",
+  "set": "second",
+  "question": "How many member states does the European Union have?",
+  "answer": "\\b27\\b",
+  "proof": "https://en.wikipedia.org/wiki/European_Union",
+  "sites": [
+   "europa.eu"
+  ]
+ },
+ {
+  "id": "official2-07",
+  "kind": "official",
+  "set": "second",
+  "question": "How many members does the United Nations have?",
+  "answer": "\\b193\\b",
+  "proof": "https://en.wikipedia.org/wiki/Member_states_of_the_United_Nations",
+  "sites": [
+   "un.org"
+  ]
+ },
+ {
+  "id": "official2-08",
+  "kind": "official",
+  "set": "second",
+  "question": "What did Miranda v. Arizona require the police to do?",
+  "answer": "right to remain silent|warn",
+  "proof": "https://en.wikipedia.org/wiki/Miranda_v._Arizona",
+  "sites": [
+   "cornell.edu",
+   "uscourts.gov",
+   "supremecourt.gov",
+   "loc.gov",
+   "justia.com"
+  ]
+ },
+ {
+  "id": "technical2-01",
+  "kind": "technical",
+  "set": "second",
+  "question": "default port of mysql",
+  "answer": "\\b3306\\b",
+  "proof": "https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers",
+  "sites": [
+   "mysql.com",
+   "oracle.com"
+  ]
+ },
+ {
+  "id": "technical2-02",
+  "kind": "technical",
+  "set": "second",
+  "question": "What does the chmod 755 permission mean?",
+  "answer": "rwxr-xr-x|owner",
+  "proof": "https://en.wikipedia.org/wiki/Chmod",
+  "sites": []
+ },
+ {
+  "id": "technical2-03",
+  "kind": "technical",
+  "set": "second",
+  "question": "Which Python function returns the length of a list?",
+  "answer": "len\\(|\\blen\\b",
+  "proof": "https://docs.python.org/3/library/functions.html",
+  "sites": [
+   "python.org"
+  ]
+ },
+ {
+  "id": "technical2-04",
+  "kind": "technical",
+  "set": "second",
+  "question": "maximum value of a signed 32 bit integer",
+  "answer": "2[, ]?147[, ]?483[, ]?647",
+  "proof": "https://en.wikipedia.org/wiki/2,147,483,647",
+  "sites": []
+ },
+ {
+  "id": "technical2-05",
+  "kind": "technical",
+  "set": "second",
+  "question": "Which git command shows who changed each line of a file?",
+  "answer": "git blame",
+  "proof": "https://git-scm.com/docs/git-blame",
+  "sites": [
+   "git-scm.com"
+  ]
+ },
+ {
+  "id": "technical2-06",
+  "kind": "technical",
+  "set": "second",
+  "question": "What is the default isolation level in PostgreSQL?",
+  "answer": "read committed",
+  "proof": "https://www.postgresql.org/docs/current/transaction-iso.html",
+  "sites": [
+   "postgresql.org"
+  ]
+ },
+ {
+  "id": "world2-01",
+  "kind": "world",
+  "set": "second",
+  "question": "भारत के पहले प्रधानमंत्री कौन थे",
+  "answer": "नेहरू|Nehru",
+  "proof": "https://hi.wikipedia.org/wiki/जवाहरलाल_नेहरू",
+  "sites": []
+ },
+ {
+  "id": "world2-02",
+  "kind": "world",
+  "set": "second",
+  "question": "日本で一番高い建物は何ですか",
+  "answer": "麻布台ヒルズ|東京スカイツリー|あべのハルカス",
+  "proof": "https://ja.wikipedia.org/wiki/麻布台ヒルズ森JPタワー",
+  "sites": []
+ },
+ {
+  "id": "world2-03",
+  "kind": "world",
+  "set": "second",
+  "question": "日本の首相官邸はどこにありますか",
+  "answer": "永田町|千代田区",
+  "proof": "https://ja.wikipedia.org/wiki/総理大臣官邸",
+  "sites": [
+   "kantei.go.jp"
+  ]
+ },
+ {
+  "id": "world2-04",
+  "kind": "world",
+  "set": "second",
+  "question": "长城有多长",
+  "answer": "21[,，]?196|8[,，]?851|6[,，]?[37]00",
+  "proof": "https://zh.wikipedia.org/wiki/长城",
+  "sites": []
+ },
+ {
+  "id": "world2-05",
+  "kind": "world",
+  "set": "second",
+  "question": "谁写了《红楼梦》",
+  "answer": "曹雪芹",
+  "proof": "https://zh.wikipedia.org/wiki/红楼梦",
+  "sites": []
+ },
+ {
+  "id": "world2-06",
+  "kind": "world",
+  "set": "second",
+  "question": "대한민국의 수도는 어디인가요",
+  "answer": "서울",
+  "proof": "https://ko.wikipedia.org/wiki/대한민국",
+  "sites": []
+ },
+ {
+  "id": "world2-07",
+  "kind": "world",
+  "set": "second",
+  "question": "Wer hat die Relativitätstheorie entwickelt?",
+  "answer": "Einstein",
+  "proof": "https://de.wikipedia.org/wiki/Relativitätstheorie",
+  "sites": []
+ },
+ {
+  "id": "world2-08",
+  "kind": "world",
+  "set": "second",
+  "question": "¿Quién escribió Don Quijote de la Mancha?",
+  "answer": "Cervantes",
+  "proof": "https://es.wikipedia.org/wiki/Don_Quijote_de_la_Mancha",
+  "sites": []
+ },
+ {
+  "id": "world2-09",
+  "kind": "world",
+  "set": "second",
+  "question": "ಕನ್ನಡದ ಮೊದಲ ಜ್ಞಾನಪೀಠ ಪ್ರಶಸ್ತಿ ಪಡೆದವರು ಯಾರು",
+  "answer": "ಕುವೆಂಪು|Kuvempu",
+  "proof": "https://kn.wikipedia.org/wiki/ಕುವೆಂಪು",
+  "sites": []
+ },
+ {
+  "id": "world2-10",
+  "kind": "world",
+  "set": "second",
+  "question": "இந்தியாவின் தேசிய பறவை எது",
+  "answer": "மயில்|peacock",
+  "proof": "https://ta.wikipedia.org/wiki/மயில்",
+  "sites": []
+ },
+ {
+  "id": "no2-01",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Who was the King of India in 2015?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-02",
+  "kind": "no answer",
+  "set": "second",
+  "question": "What does RFC 88888 define?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-03",
+  "kind": "no answer",
+  "set": "second",
+  "question": "How many people live on the Moon?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-04",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Who won the 1950 IPL final?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-05",
+  "kind": "no answer",
+  "set": "second",
+  "question": "What is the capital city of the Pacific Ocean?",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ },
+ {
+  "id": "no2-06",
+  "kind": "no answer",
+  "set": "second",
+  "question": "Infosys revenue in fiscal year 2045",
+  "answer": "",
+  "proof": "",
+  "sites": []
+ }
+]

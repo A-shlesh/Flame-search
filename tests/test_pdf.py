@@ -331,6 +331,7 @@ def test_a_result_cut_short_is_not_kept(make_client, site, monkeypatch):
         return server.Document(url, 200, "Cut", None, (), complete=False) if len(times) == 1 else doc
 
     monkeypatch.setattr(server, "read_pdf", cut_first)
+    monkeypatch.setattr(server.rerank, "SECONDS", 30)  # a busy computer must not change the order
     call = make_client(FakeProvider([Hit(url, "Standard")]))
     assert call("/find", query="aes rounds", role=None, freshness=None).status_code == 200
     first = call("/inspect", url=url, query="rounds").json()["outline"]

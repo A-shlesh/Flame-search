@@ -13,10 +13,10 @@ import traceback
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -29,6 +29,7 @@ from . import rank, rerank, safety, search, sections, sources
 from .config import Settings
 from .extract import count_tokens, extract
 from .fetch import PDF, Fetcher, account_applies
+from .injection import classify
 from .models import (
     CONTRACT,
     Account,
@@ -51,7 +52,7 @@ OPEN_LIMIT = 256 * KIB
 MAX_REQUEST_BYTES = 256 * KIB
 MAX_RESULTS, MAX_WARNINGS = 10, 20
 SEARCH_S = 4.0  # for one try at searching; a failed search gets a second
-OPEN_TOP, OPEN_EACH_S = 8, 4.0  # how many results /find opens, and for how long
+OPEN_TOP, OPEN_EACH_S = 6, 4.0  # how many results /find opens, and for how long
 LEAD, GRACE_S = 3, 0.4  # once the most promising few are read, the rest get this long
 STATUS = {"unsupported": 400, "blocked": 403, "not_found": 404, "internal": 500}
 
@@ -91,6 +92,12 @@ class FindIn(_Call):
     role: str | None
     freshness: Freshness | None
     source: Source | None = None
+
+
+class SearchIn(_Call):
+    query: str
+    max_age_days: Annotated[int, Field(gt=0)] | None = None
+    deep: bool = False
 
 
 class InspectIn(_Call):
@@ -281,32 +288,31 @@ def create_app(
         except EngineError as exc:
             if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
                 problem = "timeout"
-            elif exc.message == BUSY_SITE and sources.is_official_page(hit.url, context_query.get()):
-                problem = "timeout"  # the release's own page: right, only not now
-            elif exc.code in ("blocked", "not_found"):
+            elif exc.code in ("blocked", "not_found", "unsupported"):
                 problem = exc.code
         except Exception as exc:
             _log_failure("Opening a result", exc)
         return Candidate(hit, doc, warnings, problem, private=account is not None)
 
-    async def find(call: FindIn) -> bytes:
-        deadline = time.monotonic() + settings.time_budget_s
+    async def look_up(call: FindIn) -> list[Hit]:
+        """What the web search, or the site's own search, finds for a question."""
+        if not call.query.strip():
+            return []
+
+        async def lookup(query: str) -> list[Hit]:
+            if call.source:
+                return await search.site_search(fetcher, call.source.search_url, query, call.login())
+            # A question sent with a login goes to the web search only, not to the registers as well.
+            web = getattr(provider, "web", provider) if call.account else provider
+            return await web.search(query, 20, call.freshness.max_age_days if call.freshness else None)
+
+        return await search.search_for_role(lookup, call.query, call.role, min(SEARCH_S, settings.time_budget_s / 3))
+
+    async def read_pages(call: FindIn, hits: list[Hit], deadline: float) -> list[rank.RankedHit]:
+        """Open the most promising results and rank them on what they say."""
         age = call.freshness.max_age_days if call.freshness else None
         account = call.login() if call.source else None  # only ever for the site it came with
         context = QueryContext(call.query, call.role, age, private=account is not None)
-        context_query.set(call.query)
-        async def lookup(query: str) -> list[Hit]:
-            if call.source:
-                return await search.site_search(fetcher, call.source.search_url, query, account)
-            # A question sent with a login goes to the web search only, not to Wikipedia as well.
-            web = getattr(provider, "web", provider) if call.account else provider
-            return await web.search(query, 20, age)
-
-        hits = []
-        if call.query.strip():
-            hits = await search.search_for_role(
-                lookup, call.query, call.role, min(SEARCH_S, settings.time_budget_s / 3)
-            )
 
         # Open the most promising hits, but keep them in the source's own order.
         best = [item.hit.url for item in rank.rank_hits(hits, context)[:OPEN_TOP]]
@@ -336,18 +342,20 @@ def create_app(
         except Exception as exc:  # includes TimeoutError: a plain order beats no answer
             _log_failure("Ranking", exc)
             ranked = rank.rank_hits(hits, context)
-        if not (call.source or call.account or call.role):
-            told = await asyncio.to_thread(rerank.best_told, sources.told(call.query), call.query)
-            ranked = rank.with_told(ranked, told, call.query)
         shown = {item.hit.url for item in ranked[:3]}
         for hit in hits:
             if hit.url in arriving and hit.url not in shown:
                 arriving[hit.url].cancel()
+        return ranked
+
+    async def find(call: FindIn) -> bytes:
+        deadline = time.monotonic() + settings.time_budget_s
+        ranked = await read_pages(call, await look_up(call), deadline)
         payload = {
             "results": [
                 {
                     "url": item.hit.url,
-                    "title": item.hit.title,
+                    "title": _clean_title(item.hit),
                     "date": item.hit.date,
                     "trust": item.trust,
                     "why": item.why[:300],
@@ -355,6 +363,45 @@ def create_app(
                 for item in ranked[:MAX_RESULTS]
             ]
         }
+        _fit_list(payload, "results", FIND_LIMIT)
+        return _encode(payload)
+
+    async def answer(call: SearchIn) -> bytes:
+        """The best three pages, each with the text that answers: at once from the search's own passages if
+        the first one clearly does, else from the pages themselves."""
+        deadline = time.monotonic() + settings.time_budget_s
+        asked = FindIn(contract=CONTRACT, query=call.query, role=None,
+                       freshness=Freshness(max_age_days=call.max_age_days) if call.max_age_days else None)
+        hits = await look_up(asked)
+        ranked, sure = [], False
+        if not call.deep:
+            ranked, sure = await rank.rank_previews(hits, QueryContext(call.query, max_age_days=call.max_age_days))
+        if not sure:
+            ranked = await read_pages(asked, hits, deadline)
+        previews = {hit.url: hit.snippet for hit in hits}
+
+        async def shown(item: rank.RankedHit) -> dict:
+            hit = item.hit
+            result = {"url": hit.url, "title": _clean_title(hit), "date": hit.date, "trust": item.trust, "why": item.why}
+            copy = _copy(hit.url, previews.get(hit.url) or hit.snippet)
+            preview = copy.text if copy else ""
+            if sure:
+                return result | {"passage": preview, "from": "search preview"}
+            passage, notes = "", []
+            try:
+                page = json.loads(await inspect(InspectIn(contract=CONTRACT, url=hit.url, query=call.query)))
+                notes = [w["detail"] for w in page["warnings"] if w["code"] in ("injection", "outdated", "login_required")]
+                if page["outline"]:
+                    part = await open_(OpenIn(contract=CONTRACT, url=hit.url, slice_id=page["outline"][0]["slice_id"]))
+                    passage = json.loads(part)["content"]
+            except EngineError as exc:
+                notes = [exc.message]
+            result |= {"passage": passage or preview, "from": "page" if passage else "search preview"}
+            if passage and preview and not sections.holds(passage, preview):
+                result["preview"] = preview
+            return result | ({"note": " ".join(notes)[:300]} if notes else {})
+
+        payload = {"results": list(await asyncio.gather(*map(shown, ranked[:3])))}
         _fit_list(payload, "results", FIND_LIMIT)
         return _encode(payload)
 
@@ -376,8 +423,8 @@ def create_app(
         slices = sections.whole_tables(sections.tidy(doc).slices)
         ranked = await asyncio.to_thread(rerank.score_slices, slices, call.query, doc.title)
         listed = await asyncio.to_thread(sections.outline, ranked, call.query, doc.title, slices)
-        if sources.is_question(call.query) or not sections.states_rows(listed, call.query):
-            listed = await asyncio.to_thread(sections.with_told, listed, slices, told, call.query, copy)
+        listed = await asyncio.to_thread(
+            sections.with_told, listed, slices, told, call.query, lambda text: _copy(call.url, text))
         payload = {
             "outline": [_listed(item, listed, sections.edition(doc)) for item in listed],
             "warnings": _as_dicts(warnings),
@@ -442,6 +489,7 @@ def create_app(
 
         app.add_api_route(path, handle, methods=["POST"], response_model=None)
 
+    endpoint("/search", SearchIn, answer)
     endpoint("/find", FindIn, find)
     endpoint("/inspect", InspectIn, inspect)
     endpoint("/open", OpenIn, open_)
@@ -469,8 +517,12 @@ PDF_ADDRESS = re.compile(r"\.pdf(?:$|[?#])|/pdf/", re.I)
 SLOW_COPY = "The page could not be opened. This is the web search's own copy of a passage."
 PAUSE_S = 1.2
 BUSY_SITE = "The site refused the request (HTTP 429)."
-context_query: ContextVar[str] = ContextVar("query", default="")  # what /find is looking for
 COPY_S = 7.0  # how long a page may take if the web search's copy of its passage can stand in
+
+
+def _clean_title(hit: Hit) -> str:
+    """A result's title, or its site if the title gives orders to an AI."""
+    return hit.title if classify(hit.title) == "none" else (urlsplit(hit.url).hostname or "")
 
 
 def _listed(item: Slice, listed: list[Slice], edition: str = "") -> dict:

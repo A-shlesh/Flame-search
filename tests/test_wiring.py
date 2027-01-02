@@ -141,6 +141,7 @@ def seen(monkeypatch):
 
 def test_find_opens_results_and_reports_problems(make_client, site, seen, monkeypatch):
     monkeypatch.setattr(server, "GRACE_S", 3)  # wait for every page, to see each problem
+    monkeypatch.setattr(server, "OPEN_TOP", 9)
     paths = ["/ferry.html", "/status/403", "/status/404", "/to-private", "/pdf", "/slow", "/login.html"]
     call = make_client(FakeProvider([Hit(site.url + p, p) for p in paths]), timeout_s=0.5)
     fields = {"query": "ferry", "role": "sailor", "freshness": {"max_age_days": 9}}
@@ -149,7 +150,7 @@ def test_find_opens_results_and_reports_problems(make_client, site, seen, monkey
     found = {c.hit.title: c for c in seen["found"]}
     assert {p: c.problem for p, c in found.items()} == {
         "/ferry.html": "", "/status/403": "blocked", "/status/404": "not_found",
-        "/to-private": "blocked", "/pdf": "", "/slow": "timeout", "/login.html": "",
+        "/to-private": "blocked", "/pdf": "unsupported", "/slow": "timeout", "/login.html": "",
     }  # fmt: skip
     assert found["/ferry.html"].doc.date == "2026-03-04"
     assert found["/pdf"].doc is None and found["/slow"].doc is None
@@ -212,6 +213,7 @@ def test_pages_opened_with_an_account_are_private(make_client, site, seen, monke
     async def site_search(*_):
         return hits
 
+    monkeypatch.setattr(server, "OPEN_TOP", 9)
     monkeypatch.setattr(server, "extract", extract)
     monkeypatch.setattr(server.search, "site_search", site_search)
     account = dict(username="u", password="p", login_url="", cookie="c=1")

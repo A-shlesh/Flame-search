@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import ai
 from .injection import REMOVED_NOTE
+from .match import bm25
 from .models import Account, Document, EngineError, Warning
 
 router = APIRouter()
@@ -59,8 +60,9 @@ def _verify_reply(
     warnings: tuple[Warning, ...],
     quote: str | None = None,
     slice_id: str | None = None,
+    closest: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    reply = {
         "verdict": verdict,
         "quote": quote,
         "link": text_fragment_link(url, quote) if quote else None,
@@ -68,6 +70,7 @@ def _verify_reply(
         "reason": reason[:300],
         "warnings": [w.as_dict() for w in warnings[:20]],
     }
+    return reply | {"closest": closest} if verdict == "not_found" and closest else reply
 
 
 @router.post("/verify")
@@ -175,7 +178,7 @@ def _stem(word: str) -> str:
     """Lightweight stemming for comparing predicates and plurals."""
     if len(word) <= 3 or word.isdigit():
         return word
-    if word.endswith("ies") and len(word) > 4:
+    if word.endswith(("ies", "ied")) and len(word) > 4:
         return word[:-3] + "y"
     if word.endswith("ed") and len(word) > 4:
         base = word[:-2]
@@ -429,6 +432,17 @@ def _analyze_polarity(claim: str, sentence: str) -> tuple[int, int, set[str], se
     return c_neg, s_neg, c_terms, s_terms
 
 
+# Words that say the same in any sentence, by their stems. Near ones such as "began" and "opened" stay apart:
+# a claim must never be called supported because of a loose match.
+_SAME = {
+    word: group[0] for group in (
+        ("complet", "finish"), ("leav", "depart"), ("tall", "high", "height"), ("long", "length"),
+        ("wid", "width"), ("deep", "depth"), ("buy", "purchas"), ("child", "children", "kid"), ("film", "movi"),
+        ("car", "automobil"), ("doctor", "physician"), ("start", "begin", "began", "begun"),
+    ) for word in group
+}
+
+
 def _normalize_terms(
     words: list[str], neg_map: dict[str, str], unit_words: set[str]
 ) -> set[str]:
@@ -443,7 +457,8 @@ def _normalize_terms(
         mapped = neg_map.get(w, w)
         if len(mapped) <= 1:
             continue
-        terms.add(_stem(mapped))
+        stem = _stem(mapped.removesuffix("'s"))
+        terms.add(_SAME.get(stem, stem))
     return terms
 
 
@@ -639,6 +654,15 @@ def _should_show_quote(verdict: str, claim: str, sentence: str) -> bool:
     return bool(c_terms) and c_terms <= s_terms
 
 
+def _closest(claim: str, doc: Document) -> list[str]:
+    """Up to three sentences that share most words with the claim, in any language, for the reader to judge."""
+    sentences = [piece for item in doc.slices for line in item.text.splitlines() for piece in re.split(r"(?<=[。！？।؟])", line)
+                 for piece in _split_sentences(piece) if REMOVED_NOTE not in piece][:5000]
+    scores = bm25(claim, sentences)
+    best = sorted(range(len(sentences)), key=lambda n: -scores[n])[:3]
+    return [sentences[n][:400] for n in best if scores[n] > 0]
+
+
 async def verify_document(
     claim: str,
     doc: Document,
@@ -647,9 +671,10 @@ async def verify_document(
     private: bool = False,
 ) -> dict[str, Any]:
     """Check claim against doc and return the /verify reply."""
+    closest = _closest(claim, doc)
     claim_terms = _content_terms(claim)
     if not claim_terms and not _numbers(claim):
-        return _verify_reply("not_found", doc.url, "The claim has no searchable words.", warnings)
+        return _verify_reply("not_found", doc.url, "The claim has no searchable words.", warnings, closest=closest)
 
     candidates = [
         _score_candidate(claim, sid, quote) for sid, quote in _iter_sentences(doc)
@@ -659,7 +684,7 @@ async def verify_document(
 
     if not candidates:
         return _verify_reply(
-            "not_found", doc.url, "No sentence on the page closely matches the claim.", warnings
+            "not_found", doc.url, "No sentence on the page closely matches the claim.", warnings, closest=closest
         )
 
     best = candidates[0]
@@ -669,11 +694,11 @@ async def verify_document(
         ai_result = await _ask_ai(claim, candidates[:5], doc)
         if ai_result is not None:
             ai_verdict, ai_quote, ai_slice_id, ai_reason = ai_result
-            return _verify_reply(ai_verdict, doc.url, ai_reason, warnings, ai_quote, ai_slice_id)
+            return _verify_reply(ai_verdict, doc.url, ai_reason, warnings, ai_quote, ai_slice_id, closest)
 
     if _should_show_quote(verdict, claim, best.quote):
-        return _verify_reply(verdict, doc.url, reason, warnings, best.quote, best.slice_id)
-    return _verify_reply(verdict, doc.url, reason, warnings)
+        return _verify_reply(verdict, doc.url, reason, warnings, best.quote, best.slice_id, closest)
+    return _verify_reply(verdict, doc.url, reason, warnings, closest=closest)
 
 
 # --- optional AI fallback ---
